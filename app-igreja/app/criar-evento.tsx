@@ -1,3 +1,4 @@
+import { useFormularioWeb } from '@/hooks/use-formulario-web';
 import { useAppDialog } from '@/components/app-dialog';
 import { useSessionUser } from '@/hooks/use-session-user';
 import { apiFetch, authenticatedFetch, refreshSession } from '@/services/session';
@@ -7,6 +8,7 @@ import { router, Stack, useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 
 export default function TelaCriarEvento() {
+  const { colunaWeb, botaoDesktop } = useFormularioWeb();
   const { alert: mostrarDialogo } = useAppDialog();
   const params = useLocalSearchParams();
   const [usuario, setUsuario] = useSessionUser();
@@ -164,7 +166,7 @@ export default function TelaCriarEvento() {
         <View style={{ width: 24 }} />
       </View>
 
-      <ScrollView style={styles.formContainer} contentContainerStyle={{ paddingBottom: 40 }}>
+      <ScrollView style={styles.formContainer} contentContainerStyle={[{ paddingBottom: 40 }, colunaWeb]}>
         
         <Text style={styles.label}>Título do Evento *</Text>
         <TextInput 
@@ -218,7 +220,7 @@ export default function TelaCriarEvento() {
           numberOfLines={4} 
         />
 
-        <TouchableOpacity style={[styles.postButton, carregando && styles.buttonDisabled]} onPress={() => void criarEvento()} disabled={carregando}>
+        <TouchableOpacity testID="acao-formulario" style={[styles.postButton, botaoDesktop, carregando && styles.buttonDisabled]} onPress={() => void criarEvento()} disabled={carregando}>
           {carregando ? <ActivityIndicator color="#F7F5EC" /> : <Text style={styles.postButtonText}>CRIAR EVENTO</Text>}
         </TouchableOpacity>
 

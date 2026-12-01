@@ -1,3 +1,4 @@
+import { useFormularioWeb } from '@/hooks/use-formulario-web';
 import { useAppDialog } from '@/components/app-dialog';
 import { authenticatedFetch, getStoredUser, storeSessionUser } from '@/services/session';
 import React, { useCallback, useState, useEffect } from 'react';
@@ -8,6 +9,7 @@ import * as ImagePicker from 'expo-image-picker';
 import { selecionarImagem } from '@/services/seletor-imagem';
 
 export default function TelaEditarPerfil() {
+  const { colunaWeb, botaoDesktop } = useFormularioWeb();
   const { alert: mostrarDialogo } = useAppDialog();
   const [nomeExibicao, setNomeExibicao] = useState('');
   const [bio, setBio] = useState('');
@@ -117,7 +119,7 @@ export default function TelaEditarPerfil() {
         <View style={{ width: 24 }} />
       </View>
 
-      <View style={styles.formContainer}>
+      <View style={[styles.formContainer, colunaWeb]}>
         
         <View style={styles.avatarSection}>
           <TouchableOpacity onPress={escolherFoto} accessibilityRole="button" accessibilityLabel="Escolher foto do perfil">
@@ -164,7 +166,7 @@ export default function TelaEditarPerfil() {
           accessibilityLabel="Biografia"
         />
 
-        <TouchableOpacity style={styles.saveButton} onPress={salvarPerfil} disabled={carregando} accessibilityRole="button" accessibilityLabel="Salvar alterações do perfil">
+        <TouchableOpacity testID="acao-formulario" style={[styles.saveButton, botaoDesktop]} onPress={salvarPerfil} disabled={carregando} accessibilityRole="button" accessibilityLabel="Salvar alterações do perfil">
           {carregando ? (
             <ActivityIndicator color="#fff" />
           ) : (

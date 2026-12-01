@@ -63,6 +63,46 @@ export async function verificarPerfis({ novoContexto, origin, pool, users, congr
     const admin = await abrir('Admin');
     const pendente = await abrir('Pendente');
 
+    const dimensoesOriginais = master.viewportSize();
+    const telas = [
+      { rota: 'criar-evento', campo: master.getByPlaceholder('Ex: Congresso de Jovens') },
+      { rota: 'criar-post', campo: master.getByPlaceholder('Ex: Culto de Celebração') },
+      { rota: 'editar-perfil', campo: master.getByRole('textbox', { name: 'Nome de exibição' }) },
+      { rota: 'dados-seguranca', campo: texto(master, 'Nome Completo Cadastral').locator('../..') },
+    ];
+    const botaoFormulario = master.getByTestId('acao-formulario');
+    const esperarAcao = compacto => master.waitForFunction(compacto => {
+      const botao = document.querySelector('[data-testid="acao-formulario"]');
+      const largura = botao?.getBoundingClientRect().width;
+      return largura > 0 && (compacto ? largura <= 360 : largura >= 275);
+    }, compacto);
+    const capturas = join(diretorio, 'proporcoes-web');
+    await mkdir(capturas, { recursive: true });
+    for (const tela of telas) {
+      await master.setViewportSize({ width: 2560, height: 1100 });
+      await master.goto(origin + '/' + tela.rota);
+      await tela.campo.waitFor();
+      await esperarAcao(true);
+      await master.waitForFunction(() => document.documentElement.scrollWidth <= innerWidth);
+      const campo = await tela.campo.boundingBox();
+      const acao = await botaoFormulario.boundingBox();
+      assert.ok(campo && campo.width >= 600 && campo.width <= 681, tela.rota + ': conteúdo com largura limitada');
+      assert.ok(Math.abs(campo.x + campo.width / 2 - 1280) <= 2, tela.rota + ': conteúdo centralizado');
+      assert.ok(acao && acao.width <= 360 && acao.height >= 44 && acao.x >= campo.x && acao.x + acao.width <= campo.x + campo.width + 1,
+        tela.rota + ': botão compacto dentro da coluna');
+      await master.screenshot({ path: join(capturas, tela.rota + '.png') });
+      await master.setViewportSize({ width: 320, height: 640 });
+      await esperarAcao(false);
+      await master.waitForFunction(() => document.documentElement.scrollWidth <= innerWidth);
+      const campoMovel = await tela.campo.boundingBox();
+      const acaoMovel = await botaoFormulario.boundingBox();
+      assert.ok(campoMovel && campoMovel.width >= 275 && campoMovel.x >= 0 && campoMovel.x + campoMovel.width <= 320, tela.rota + ': campo cabe em 320 px');
+      assert.ok(acaoMovel && Math.abs(acaoMovel.width - campoMovel.width) <= 1 && acaoMovel.height >= 44, tela.rota + ': botão de largura total no celular');
+    }
+    await master.setViewportSize(dimensoesOriginais);
+    await master.goto(origin + '/agenda');
+    console.log('OK web: formulários e Dados e Segurança centralizados no desktop e sem cortes em 320 px.');
+
     await abrirPainel(master);
     await master.waitForURL('**/gestao-usuarios');
     await texto(master, congregacao.nome).click();

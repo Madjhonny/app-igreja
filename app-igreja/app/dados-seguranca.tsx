@@ -1,3 +1,4 @@
+import { useFormularioWeb } from '@/hooks/use-formulario-web';
 import { useSessionUser } from '@/hooks/use-session-user';
 import React, { useCallback, useEffect } from 'react';
 import { StyleSheet, Text, View, TouchableOpacity, ScrollView } from 'react-native';
@@ -6,6 +7,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { refreshSession } from '@/services/session';
 
 export default function TelaDadosSeguranca() {
+  const { colunaWeb, desktop } = useFormularioWeb();
   const [usuario, setUsuario] = useSessionUser();
 
   const carregarDados = useCallback(async () => {
@@ -33,7 +35,7 @@ export default function TelaDadosSeguranca() {
         <View style={{ width: 24 }} />
       </View>
 
-      <View style={styles.content}>
+      <View style={[styles.content, colunaWeb]}>
         <Text style={styles.sectionDescription}>
           Estes são os dados cadastrais informados na criação da sua conta e as configurações de segurança. Eles não aparecem publicamente no aplicativo.
         </Text>
@@ -68,7 +70,8 @@ export default function TelaDadosSeguranca() {
         <TouchableOpacity
           accessibilityRole="button"
           accessibilityLabel="Alterar senha"
-          style={styles.securityButton}
+          testID="acao-formulario"
+          style={[styles.securityButton, desktop && styles.securityButtonDesktop]}
           onPress={() => router.push('/alterar-senha')}
         >
           <Ionicons name="lock-closed-outline" size={21} color="#2A4B4C" />
@@ -86,6 +89,7 @@ export default function TelaDadosSeguranca() {
 const styles = StyleSheet.create({
   securityButton: { marginTop: 20, backgroundColor: '#E2EAE9', padding: 17, borderRadius: 12,
     flexDirection: 'row', alignItems: 'center', gap: 14 },
+  securityButtonDesktop: { width: '100%', maxWidth: 360, alignSelf: 'flex-end', paddingVertical: 12 },
   securityTitle: { fontSize: 15, fontWeight: '700', color: '#2A4B4C' },
   securityDescription: { fontSize: 12, color: '#526767', marginTop: 3 },
 

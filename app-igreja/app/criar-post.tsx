@@ -1,3 +1,4 @@
+import { useFormularioWeb } from '@/hooks/use-formulario-web';
 import { useAppDialog } from '@/components/app-dialog';
 import { authenticatedFetch } from '@/services/session';
 import React, { useState, useRef } from 'react';
@@ -10,6 +11,7 @@ import { prepareMuralImage } from '@/services/mural-image';
 import { selecionarImagem } from '@/services/seletor-imagem';
 
 export default function TelaCriarPost() {
+  const { colunaWeb, botaoDesktop, desktop } = useFormularioWeb();
   const { alert: mostrarDialogo } = useAppDialog();
   const [titulo, setTitulo] = useState('');
   const [descricao, setDescricao] = useState('');
@@ -192,9 +194,9 @@ export default function TelaCriarPost() {
       </View>
 
       <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-        <ScrollView style={styles.formContainer} contentContainerStyle={{ paddingBottom: 60 }}>
+        <ScrollView style={styles.formContainer} contentContainerStyle={[{ paddingBottom: 60 }, colunaWeb]}>
           
-          <TouchableOpacity style={styles.uploadArea} onPress={escolherMidia} disabled={preparando || carregando}>
+          <TouchableOpacity style={[styles.uploadArea, desktop && !midia && styles.uploadAreaDesktop]} onPress={escolherMidia} disabled={preparando || carregando}>
             {preparando ? (
               <View style={styles.uploadPlaceholder}><ActivityIndicator color="#2A4B4C" /><Text style={styles.uploadText}>Preparando imagem...</Text></View>
             ) : midia ? (
@@ -207,7 +209,7 @@ export default function TelaCriarPost() {
               </View>
             ) : (
               <View style={styles.uploadPlaceholder}>
-                <Ionicons name="cloud-upload-outline" size={50} color="#2A4B4C" />
+                <Ionicons name="cloud-upload-outline" size={desktop ? 36 : 50} color="#2A4B4C" />
                 <Text style={styles.uploadText}>Toque para anexar uma foto</Text>
               </View>
             )}
@@ -230,7 +232,7 @@ export default function TelaCriarPost() {
           <Text style={styles.label}>Descrição / Legenda</Text>
           <TextInput style={[styles.input, styles.descInput]} placeholder="Escreva algo sobre este evento..." value={descricao} onChangeText={setDescricao} multiline numberOfLines={4} />
 
-          <TouchableOpacity style={[styles.postButton, (carregando || preparando) && styles.buttonDisabled]} onPress={publicarPost} disabled={carregando || preparando}>
+          <TouchableOpacity testID="acao-formulario" style={[styles.postButton, botaoDesktop, (carregando || preparando) && styles.buttonDisabled]} onPress={publicarPost} disabled={carregando || preparando}>
             {carregando ? <ActivityIndicator color="#F7F5EC" /> : <Text style={styles.postButtonText}>PUBLICAR NO MURAL</Text>}
           </TouchableOpacity>
 
@@ -311,6 +313,7 @@ const styles = StyleSheet.create({
   formContainer: { padding: 20, flex: 1 },
   
   uploadArea: { backgroundColor: '#E2EAE9', borderRadius: 15, height: 220, justifyContent: 'center', alignItems: 'center', marginBottom: 20, borderWidth: 2, borderColor: '#C4C2B7', borderStyle: 'dashed', overflow: 'hidden' },
+  uploadAreaDesktop: { height: 156 },
   uploadPlaceholder: { alignItems: 'center', padding: 20 },
   uploadText: { fontSize: 15, color: '#2A4B4C', fontWeight: 'bold', marginTop: 10, textAlign: 'center' },
   
