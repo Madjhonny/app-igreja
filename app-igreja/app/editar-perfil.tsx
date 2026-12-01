@@ -141,7 +141,8 @@ export default function TelaEditarPerfil() {
           </View>
         </View>
 
-        <Text style={styles.label}>Nome de Exibição</Text>
+        <Text style={styles.label}>Nome de exibição</Text>
+        <Text style={styles.fieldHelp}>Escolha como seu nome aparece nas publicações, nos comentários e no perfil público. Você pode usar um apelido.</Text>
         <TextInput 
           style={styles.input} 
           value={nomeExibicao} 
@@ -191,6 +192,7 @@ const styles = StyleSheet.create({
   removeButton: { backgroundColor: '#FDE8E8', borderColor: '#E63946' },
   removeButtonText: { color: '#E63946', fontSize: 12, fontWeight: 'bold' },
   label: { fontSize: 14, fontWeight: 'bold', color: '#2A4B4C', marginBottom: 8 },
+  fieldHelp: { fontSize: 13, color: '#2A4B4C', marginBottom: 8 },
   input: { backgroundColor: '#fff', borderWidth: 1, borderColor: '#C4C2B7', padding: 15, borderRadius: 8, fontSize: 16, color: '#333', marginBottom: 20 },
   bioInput: { minHeight: 100, textAlignVertical: 'top' },
   saveButton: { backgroundColor: '#2A4B4C', padding: 16, borderRadius: 8, alignItems: 'center', marginTop: 10, elevation: 2 },

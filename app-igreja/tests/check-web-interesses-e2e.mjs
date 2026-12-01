@@ -182,7 +182,15 @@ try {
   });
 
   const visible = (text, alvo = page) => alvo.getByText(text, { exact: true }).waitFor();
-  const tab = (name, alvo = page) => alvo.getByLabel(name, { exact: true }).click();
+  const tab = async (name, alvo = page) => {
+    if (alvo.viewportSize().width >= 1100 && ['Agenda', 'Eventos'].includes(name)) {
+      const conjunta = alvo.getByLabel('Agenda e Eventos', { exact: true });
+      await conjunta.waitFor();
+      if (new URL(alvo.url()).pathname !== '/agenda') await conjunta.click();
+      return;
+    }
+    await alvo.getByLabel(name, { exact: true }).click();
+  };
   const login = async (name, alvo = page, { manter = false, teclado = false } = {}) => {
     await alvo.goto(`${origin}/login`);
     await alvo.waitForFunction(() => {

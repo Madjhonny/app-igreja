@@ -125,6 +125,25 @@ test('Invalid registration is rejected before querying DB', async () => {
   });
   assert.equal(response.code,400); assert.equal(s.queries.length,0);
 });
+test('Cadastro salva o nome de exibição escolhido ou usa o primeiro nome para clientes antigos', async () => {
+  const cadastro = {
+    nome_completo: 'João da Silva', email: 'joao@example.test', senha: 'SenhaTeste123',
+    cpf: '10000000001', telefone: '21900000001', congregacao_id: 1,
+  };
+  for (const [opcao, esperado] of [[undefined, 'João'], ['  João da Silva  ', 'João da Silva'], ['  Joca  ', 'Joca']]) {
+    const s = setup(null);
+    const resposta = await s.call('post', '/cadastro', { ...cadastro, nome_exibicao: opcao });
+    assert.equal(resposta.code, 201);
+    const cadastroQuery = s.queries.at(-1);
+    assert.match(cadastroQuery.sql, /VALUES \(\$1, \$8,/);
+    assert.equal(cadastroQuery.values[0], cadastro.nome_completo);
+    assert.equal(cadastroQuery.values[7], esperado);
+  }
+
+  const s = setup();
+  assert.equal((await s.call('post', '/cadastro', { ...cadastro, nome_exibicao: ['Joca'] })).code, 400);
+  assert.equal(s.queries.length, 0);
+});
 test('ADMIN status update uses congregation and member scope, with safe returning fields', async () => {
   const s=setup({id:1,nivel_acesso:'ADMIN',status_conta:'APROVADO',congregacao_id:10});
   assert.equal((await s.call('put','/usuarios/:id/status',{status_conta:'APROVADO'})).code,404);

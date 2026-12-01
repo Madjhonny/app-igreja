@@ -21,6 +21,7 @@
 
 ### Publicação
 
+- A API verifica o conteúdo das imagens anexadas a novas publicações do mural. JPEG, PNG e WebP válidos continuam aceitos, e imagens de publicações anteriores continuam disponíveis.
 - A nova tabela `mural_interesses` é aditiva. O próximo frontend depende dos endpoints da candidata e, por isso, deve ser publicado após o banco e o backend.
 - Notificações foram validadas com provedores simulados. A entrega real depende de build nativa e autorização específica.
 

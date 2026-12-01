@@ -119,8 +119,14 @@ export async function verificarHidratacao({ novoContexto, origin, armazenamentoM
         assert.equal(await page.evaluate(() => !!navigator.serviceWorker.controller), false);
       }
 
-      await page.getByLabel('Eventos', { exact: true }).click();
-      await page.waitForURL('**/explore');
+      if (caso.viewport.width >= 1100) {
+        await page.goto(origin + '/explore');
+        await page.waitForURL('**/agenda');
+        await page.getByRole('heading', { name: 'Agenda', exact: true }).waitFor();
+      } else {
+        await page.getByLabel('Eventos', { exact: true }).click();
+        await page.waitForURL('**/explore');
+      }
       await page.reload();
       await page.getByRole('heading', { name: 'Eventos', exact: true }).waitFor();
       assert.equal(await page.getByRole('button', { name: 'Sincronizar interesses' }).count(), 0);

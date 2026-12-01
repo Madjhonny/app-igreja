@@ -126,8 +126,12 @@ export async function verificarPerfis({ novoContexto, origin, pool, users, congr
     assert.equal((await estado(users.Pendente)).status_conta, 'APROVADO');
     console.log('OK 15: PENDENTE edita o perfil e a sessão atual ganha acesso de MEMBRO após aprovação pela interface do ADMIN.');
 
-    await editarPerfil(pendente, 'Membro atualizado E2E', 'Perfil editado depois da aprovação.');
-    assert.equal((await estado(users.Pendente)).bio, 'Perfil editado depois da aprovação.');
+    const nomeLiteral = 'Nome <adp-nome-teste> & Cia';
+    const comentarioLiteral = 'Comentário <adp-comentario-teste> & Cia';
+    await editarPerfil(pendente, nomeLiteral, 'Perfil editado depois da aprovação.');
+    const perfilEditado = await estado(users.Pendente);
+    assert.equal(perfilEditado.bio, 'Perfil editado depois da aprovação.');
+    assert.equal(perfilEditado.nome_exibicao, nomeLiteral);
     const { rows: [comentario] } = await pool.query(`INSERT INTO mural_comentarios (post_id,usuario_id,texto)
       VALUES ($1,$2,'Comentário de outro usuário E2E') RETURNING id`, [postId, users.Master]);
     await tab('Eventos', pendente);
@@ -137,6 +141,16 @@ export async function verificarPerfis({ novoContexto, origin, pool, users, congr
     assert.equal((await chamada(pendente, `/comentarios/${comentario.id}`, 'DELETE')).status, 403);
     assert.equal((await pool.query('SELECT 1 FROM mural_comentarios WHERE id=$1', [comentario.id])).rowCount, 1);
     console.log('OK 15: MEMBRO edita o próprio perfil e não pode excluir comentário de terceiro na interface ou na API.');
+
+    await pendente.getByRole('textbox', { name: 'Escreva um comentário' }).fill(comentarioLiteral);
+    await pendente.getByRole('button', { name: 'Enviar comentário' }).click();
+    await texto(pendente, comentarioLiteral).waitFor();
+    await admin.goto(origin + '/explore');
+    await admin.getByTestId(`mural-card-${postId}`).getByLabel('Ver comentários', { exact: true }).click();
+    await texto(admin, nomeLiteral).waitFor();
+    await texto(admin, comentarioLiteral).waitFor();
+    assert.equal(await admin.locator('adp-nome-teste, adp-comentario-teste').count(), 0);
+    console.log('OK segurança: nome e comentário persistidos são renderizados como texto para outra conta.');
 
     const dataEvento = `${hoje.getFullYear()}-${String(hoje.getMonth() + 1).padStart(2, '0')}-${String(hoje.getDate()).padStart(2, '0')}`;
     for (const gestor of [master, admin]) {
@@ -181,6 +195,16 @@ export async function verificarPerfis({ novoContexto, origin, pool, users, congr
     }
     console.log('OK 15: MASTER e ADMIN criam, editam e excluem eventos dentro dos respectivos escopos no PostgreSQL.');
 
+    const tituloInvalido = 'Anexo inválido E2E';
+    const invalido = await chamada(master, '/mural', 'POST', {
+      titulo: tituloInvalido, tipo_midia: 'imagem',
+      midia: 'data:image/png;base64,' + Buffer.from('texto que não é PNG').toString('base64'),
+      data_inicio: dataEvento, data_fim: dataEvento,
+    });
+    assert.equal(invalido.status, 400);
+    assert.equal((await pool.query('SELECT 1 FROM mural_eventos WHERE titulo=$1', [tituloInvalido])).rowCount, 0);
+    console.log('OK segurança: arquivo inválido declarado como PNG é rejeitado pela API sem registro no PostgreSQL.');
+
     await master.goto(origin + '/explore');
     await master.getByRole('button', { name: 'Nova publicação' }).click();
     await master.waitForURL('**/criar-post');
@@ -210,6 +234,20 @@ export async function verificarPerfis({ novoContexto, origin, pool, users, congr
     assert.equal((await pool.query('SELECT titulo FROM mural_eventos WHERE id=$1', [post.id])).rows[0].titulo, titulo);
     await master.getByRole('button', { name: 'OK', exact: true }).click();
     const card = master.getByTestId(`mural-card-${post.id}`);
+    const nomeOriginal = (await estado(users.Master)).nome_exibicao;
+    const nomeEscolhido = 'Mestre ADP E2E';
+    assert.equal((await chamada(master, '/usuarios/perfil', 'PUT', { nome_exibicao: nomeEscolhido })).status, 200);
+    await admin.goto(origin + '/explore');
+    const cardPublicado = admin.getByTestId(`mural-card-${post.id}`);
+    await cardPublicado.getByText(nomeEscolhido, { exact: true }).waitFor();
+    assert.equal(await cardPublicado.getByText(nomeOriginal, { exact: true }).count(), 0);
+    await admin.getByTestId(`mural-card-${postId}`).getByLabel('Ver comentários', { exact: true }).click();
+    const comentarioAnterior = admin.getByTestId('mural-modal-comentarios')
+      .getByText('Comentário de outro usuário E2E', { exact: true }).locator('..');
+    await comentarioAnterior.getByText(nomeEscolhido, { exact: true }).waitFor();
+    assert.equal((await chamada(master, '/usuarios/perfil', 'PUT', { nome_exibicao: nomeOriginal })).status, 200);
+    console.log('OK perfil: o novo nome de exibição aparece em publicações e comentários anteriores.');
+
     await card.getByRole('button', { name: 'Opções da publicação' }).click();
     await master.getByTestId('mural-menu-publicacao').getByText('Excluir publicação').click();
     const [remocao] = await Promise.all([
@@ -232,6 +270,20 @@ export async function verificarPerfis({ novoContexto, origin, pool, users, congr
     assert.equal(await convidado.getByRole('button', { name: atalhos.painel }).count(), 0);
     await convidado.getByRole('button', { name: 'Criar uma conta' }).click();
     await convidado.waitForURL('**/registro');
+    await convidado.getByRole('textbox', { name: 'Nome de exibição (opcional)', exact: true }).waitFor();
+    for (const [sufixo, escolha, nomeEsperado] of [[1, 'Joca E2E', 'Joca E2E'], [2, undefined, 'João']]) {
+      const cadastro = await chamada(null, '/cadastro', 'POST', {
+        nome_completo: 'João da Silva E2E', nome_exibicao: escolha,
+        email: `cadastro-nome-${sufixo}@example.test`, senha: 'SenhaCadastro123',
+        cpf: `5300000010${sufixo}`, telefone: '21900000000', congregacao_id: congregation,
+      });
+      assert.equal(cadastro.status, 201);
+      const { usuario } = await cadastro.json();
+      assert.equal(usuario.nome_completo, 'João da Silva E2E');
+      assert.equal(usuario.nome_exibicao, nomeEsperado);
+      assert.equal((await estado(usuario.id)).nome_exibicao, nomeEsperado);
+    }
+    console.log('OK perfil: cadastro salva a escolha pública ou usa o primeiro nome.');
     await convidado.getByRole('button', { name: 'Voltar ao login' }).click();
     await convidado.waitForURL('**/login');
     assert.equal(await convidado.evaluate(() => localStorage.getItem('userToken')), null);

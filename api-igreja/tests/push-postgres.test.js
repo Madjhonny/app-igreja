@@ -13,6 +13,7 @@ const { createPushNotifications } = require('../services/push-notifications');
 const { abrirSchemaDeTeste } = require('../scripts/banco-local-de-teste');
 
 const dbUrl = process.env.PUSH_TEST_DATABASE_URL;
+const imagemMural = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGPQ8vYBAAFkAMJmlOSoAAAAAElFTkSuQmCC';
 test('PostgreSQL real: migração, fila transacional, escopo, revogação e recibo', { skip: !dbUrl }, async () => {
   const { pool, fechar } = await abrirSchemaDeTeste(dbUrl, 'agenda_push_test', 'push_fila');
   try {
@@ -212,7 +213,7 @@ test('HTTP + PostgreSQL real: login, escopo, concorrência e revogação de sess
 
     await t.test('mural: curtidas simultâneas, estado individual e privacidade pública', async () => {
       const adminToken = await login('admin');
-      const postBody = { titulo: 'Mural HTTP', descricao: 'Teste', tipo_midia: 'imagem', midia: 'https://example.test/image.png', data_inicio: '2030-07-01', data_fim: '2030-07-31' };
+    const postBody = { titulo: 'Mural HTTP', descricao: 'Teste', tipo_midia: 'imagem', midia: imagemMural, data_inicio: '2030-07-01', data_fim: '2030-07-31' };
       const createPost = token => request('/mural', { method: 'POST', token, body: postBody });
       assert.equal((await createPost(member)).status, 403);
       assert.equal((await createPost(pending)).status, 403);
@@ -259,7 +260,7 @@ test('HTTP + PostgreSQL real: login, escopo, concorrência e revogação de sess
       await pool.query('UPDATE usuarios SET congregacao_id=$1 WHERE id=$2', [b, otherAdminId]);
       const otherAdmin = await login('otheradmin');
       const create = async title => {
-        const result = await request('/mural', { method: 'POST', token: adminToken, body: { titulo: title, tipo_midia: 'imagem', midia: 'https://example.test/image.png', data_inicio: '2030-07-01', data_fim: '2030-07-31' } });
+      const result = await request('/mural', { method: 'POST', token: adminToken, body: { titulo: title, tipo_midia: 'imagem', midia: imagemMural, data_inicio: '2030-07-01', data_fim: '2030-07-31' } });
         assert.equal(result.status, 201);
         return result.data.post.id;
       };

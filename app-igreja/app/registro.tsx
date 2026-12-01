@@ -24,6 +24,7 @@ export default function TelaRegistro() {
   const { alert: mostrarDialogo } = useAppDialog();
   // === ESTADOS DOS CAMPOS ===
   const [nome, setNome] = useState('');
+  const [nomeExibicao, setNomeExibicao] = useState('');
   const [email, setEmail] = useState('');
   const [senha, setSenha] = useState('');
   const [confirmarSenha, setConfirmarSenha] = useState('');
@@ -155,6 +156,10 @@ export default function TelaRegistro() {
     if (!nome || !email || !senha || !confirmarSenha || !cpf || !telefone || !congregacaoId) {
       return mostrarDialogo('Atenção', 'Preencha todos os campos e selecione sua congregação.');
     }
+    const nomePublico = nomeExibicao.trim();
+    if (nomePublico && nomePublico.length < 2) {
+      return mostrarDialogo('Atenção', 'Use pelo menos 2 caracteres no nome de exibição.');
+    }
 
     const regexEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
     if (!regexEmail.test(email)) {
@@ -177,7 +182,8 @@ export default function TelaRegistro() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          nome_completo: nome, 
+          nome_completo: nome,
+          nome_exibicao: nomePublico || undefined,
           email: email.toLowerCase().trim(), 
           senha, 
           cpf, 
@@ -347,6 +353,20 @@ export default function TelaRegistro() {
               value={nome}
               onChangeText={setNome}
               {...foco('nome')}
+            />
+
+            <Text style={styles.label}>Nome de exibição (opcional)</Text>
+            <Text style={styles.ajudaCampo}>Aparece nas publicações e nos comentários. Se deixar em branco, usaremos seu primeiro nome.</Text>
+            <TextInput
+              style={[styles.input, ...estadosVisuais('nomeExibicao', nomeExibicao, '')]}
+              placeholder="Ex: João ou João Silva"
+              placeholderTextColor={cores.verdeSutil}
+              selectionColor={cores.verde}
+              value={nomeExibicao}
+              onChangeText={setNomeExibicao}
+              maxLength={80}
+              accessibilityLabel="Nome de exibição (opcional)"
+              {...foco('nomeExibicao')}
             />
 
             <Text style={styles.label}>CPF</Text>
@@ -542,6 +562,7 @@ const styles = StyleSheet.create({
   imagemPerfil: { width: '100%', height: '100%' },
 
   label: { fontSize: 13, fontWeight: '600', color: cores.verde, marginBottom: 8, marginTop: 18, marginLeft: 2 },
+  ajudaCampo: { fontSize: 13, color: cores.verde, marginBottom: 8, marginLeft: 2 },
   input: {
     height: 54,
     backgroundColor: cores.branco,

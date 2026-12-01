@@ -5,7 +5,9 @@ const vm = require('node:vm');
 const path = require('node:path');
 const crypto = require('node:crypto');
 
-const bytes = Buffer.from('conteudo-imagem-de-teste');
+const sharp = require('sharp');
+
+const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGPQ8vYBAAFkAMJmlOSoAAAAAElFTkSuQmCC', 'base64');
 const imagem = 'data:image/png;base64,' + bytes.toString('base64');
 const usuario = { id: 1, nivel_acesso: 'MEMBRO', status_conta: 'APROVADO', congregacao_id: 10, token_version: 0 };
 
@@ -61,6 +63,7 @@ function setup({ imagemExiste = true, role = 'MEMBRO', storage = null } = {}) {
     jsonwebtoken: { verify: () => ({ id: 1, token_version: 0 }), sign: () => 'token' },
     './services/mural-media': { createMuralStorage: () => storage },
     './services/cloudinary-media': { createCloudinaryMedia: () => ({}) },
+    './services/mural-image-input': require('../services/mural-image-input'),
   };
   const source = fs.readFileSync(path.join(__dirname, '../server.js'), 'utf8')
     .replace(/iniciarServidor\(\);\s*$/, '');
@@ -159,11 +162,44 @@ test('uma URL externa nunca é usada como proxy do banco de dados', async () => 
 
 const body = { titulo: 'Teste', tipo_midia: 'imagem', midia: imagem, data_inicio: '2026-12-01', data_fim: '2026-12-02' };
 
-test('flag desativada preserva o fluxo antigo de criação', async () => {
+test('o cliente legado pode enviar PNG rotulado como JPEG sem alterar os bytes da imagem', async () => {
   const s = setup({ role: 'ADMIN' });
-  const r = await s.call('post /mural', { body });
+  const r = await s.call('post /mural', { body: { ...body, midia: imagem.replace('image/png', 'image/jpeg') } });
   assert.equal(r.code, 201);
   assert.equal(r.data.post.midia, imagem);
+});
+
+test('o mural aceita JPEG e WebP válidos', async () => {
+  const s = setup({ role: 'ADMIN' });
+  for (const formato of ['jpeg', 'webp']) {
+    const buffer = await sharp(bytes).toFormat(formato).toBuffer();
+    const midia = 'data:image/' + formato + ';base64,' + buffer.toString('base64');
+    const r = await s.call('post /mural', { body: { ...body, midia } });
+    assert.equal(r.code, 201, formato);
+    assert.equal(r.data.post.midia, midia);
+  }
+});
+
+test('o mural rejeita conteúdo inválido antes de gravar, com ou sem Cloudinary', async () => {
+  const imagemComMuitosPixels = await sharp({
+    create: { width: 4001, height: 4000, channels: 3, background: '#2A4B4C' },
+  }).png().toBuffer();
+  assert.ok(imagemComMuitosPixels.length < 2_000_000);
+  const arquivos = [
+    'data:image/png;base64,' + Buffer.from('conteudo-imagem-de-teste').toString('base64'),
+    'data:image/png;base64,' + bytes.subarray(0, 41).toString('base64'),
+    'data:image/png;base64,' + Buffer.alloc(2_000_001).toString('base64'),
+    'data:image/png;base64,' + imagemComMuitosPixels.toString('base64'),
+    'https://example.org/image.png',
+  ];
+  const storage = { async createPost() { assert.fail('Imagem inválida chegou ao armazenamento'); } };
+  for (const s of [setup({ role: 'ADMIN' }), setup({ role: 'ADMIN', storage })]) {
+    for (const [index, midia] of arquivos.entries()) {
+      const r = await s.call('post /mural', { body: { ...body, midia } });
+      assert.equal(r.code, 400, 'entrada inválida ' + index);
+    }
+    assert.equal(s.queries.some(q => q.sql.includes('INSERT INTO mural_eventos')), false);
+  }
 });
 
 test('flag ativada encaminha Base64 ao armazenamento, mantendo resposta compatível com clientes', async () => {
@@ -177,14 +213,6 @@ test('flag ativada encaminha Base64 ao armazenamento, mantendo resposta compatí
   const r = await s.call('post /mural', { body });
   assert.equal(r.code, 201);
   assert.equal(sent, imagem);
-  assert.equal(r.data.post.midia, url);
-});
-
-test('URLs externas continuam compatíveis e não são enviadas ao provedor', async () => {
-  const s = setup({ role: 'ADMIN', storage: { async createPost() { assert.fail('upload inesperado'); } } });
-  const url = 'https://example.org/image.png';
-  const r = await s.call('post /mural', { body: { ...body, midia: url } });
-  assert.equal(r.code, 201);
   assert.equal(r.data.post.midia, url);
 });
 

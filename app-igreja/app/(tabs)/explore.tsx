@@ -1,3 +1,4 @@
+import { useAgendaComMural } from '@/hooks/use-agenda-com-mural';
 import { useAppDialog } from '@/components/app-dialog';
 import { apiUrl, apiFetch, authenticatedFetch, canInteract, canManage, isGuestMode, refreshSession } from '@/services/session';
 import { useSessionUser } from '@/hooks/use-session-user';
@@ -6,7 +7,7 @@ import { useReducedMotion } from '@/hooks/use-reduced-motion';
 import { filtrarInteresses } from '@/services/mural-interesses';
 import React, { useState, useCallback, useEffect, useRef } from 'react';
 import { StyleSheet, Text, View, Image, TouchableOpacity, ScrollView, TextInput, Modal, ActivityIndicator, FlatList, RefreshControl, StatusBar, BackHandler, PixelRatio, Platform, useWindowDimensions } from 'react-native';
-import { router, useFocusEffect, useNavigation } from 'expo-router';
+import { Redirect, router, useFocusEffect, useNavigation } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { Image as ExpoImage, type ImageLoadEventData } from 'expo-image';
 import { imageAspectRatio, optimizedMuralUrl } from '@/services/mural-image';
@@ -51,6 +52,11 @@ const ImagemMural = React.memo(function ImagemMural({ postId, uri, titulo, fulls
 });
 
 export default function TelaEventos() {
+  const comMural = useAgendaComMural();
+  return comMural ? <Redirect href="/agenda" /> : <MuralEventos />;
+}
+
+export function MuralEventos({ emPainel = false }: { emPainel?: boolean }) {
   const { alert: mostrarDialogo } = useAppDialog();
   const { height: alturaJanela } = useWindowDimensions();
   const reduzirMovimento = useReducedMotion();
@@ -936,6 +942,7 @@ export default function TelaEventos() {
     </Text>
   );
 
+  let telaCheia: React.ReactElement | null = null;
   if (modoFullscreen && postsVisiveis.length > 0) {
     const indiceDeAbertura = limitarIndice(indiceInicial, postsVisiveis.length);
     const encaixarSlide = (offsetY: number) => {
@@ -948,7 +955,7 @@ export default function TelaEventos() {
       }
     };
 
-    return (
+    telaCheia = (
       <View
         style={styles.fullscreenWrapper}
         onLayout={(e) => {
@@ -1126,9 +1133,11 @@ export default function TelaEventos() {
     );
   }
 
+  if (telaCheia && !emPainel) return telaCheia;
+
   return (
     <View style={styles.container}>
-      <View style={styles.header}>
+      <View style={[styles.header, emPainel && styles.headerDesktop]}>
         <View style={styles.headerContent}>
           <Text accessibilityRole="header" style={styles.headerTitle}>
             Eventos
@@ -1243,8 +1252,8 @@ export default function TelaEventos() {
         )}
       </View>
 
-      {avisoInteresses}
-      {statusInteresses}
+      {!telaCheia && avisoInteresses}
+      {!telaCheia && statusInteresses}
 
       {carregando ? (
         <ActivityIndicator accessibilityLabel="Carregando publicações" size="large" color="#2A4B4C" style={{ marginTop: 50 }} />
@@ -1377,7 +1386,7 @@ export default function TelaEventos() {
       </Modal>
 
       {/* MODAL DE COMENTÁRIOS NO FEED NORMAL */}
-      <Modal visible={modalComentariosVisivel} accessibilityLabel="Comentários" animationType={reduzirMovimento ? 'none' : Platform.OS === 'web' ? 'fade' : 'slide'} transparent={true} onRequestClose={fecharComentarios}>
+      <Modal visible={modalComentariosVisivel && !telaCheia} accessibilityLabel="Comentários" animationType={reduzirMovimento ? 'none' : Platform.OS === 'web' ? 'fade' : 'slide'} transparent={true} onRequestClose={fecharComentarios}>
         <View style={styles.modalOverlay}>
           <View testID="mural-modal-comentarios" style={styles.modalContent}>
             <View style={styles.modalHeader}>
@@ -1495,6 +1504,11 @@ export default function TelaEventos() {
           </View>
         </View>
       </Modal>
+      {telaCheia && (
+        <Modal visible animationType="none" onRequestClose={() => setModoFullscreen(false)} accessibilityLabel="Publicação em tela cheia">
+          {telaCheia}
+        </Modal>
+      )}
     </View>
   );
 }
@@ -1512,6 +1526,8 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     gap: 16,
   },
+
+  headerDesktop: { paddingTop: 14, paddingBottom: 14, minHeight: 84 },
 
   headerContent: {
     flex: 1,

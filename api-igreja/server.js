@@ -248,7 +248,7 @@ const erroFotoPerfil = (error, res) => {
 // === ROTA DE CADASTRO DE USUÁRIO ===
 app.post('/cadastro', cadastroLimiter, async (req, res) => {
   try {
-    const { nome_completo, senha, congregacao_id, foto_perfil } = req.body;
+    const { nome_completo, nome_exibicao, senha, congregacao_id, foto_perfil } = req.body;
     const email = typeof req.body.email === 'string' ? req.body.email.trim().toLowerCase() : '';
     const cpf = typeof req.body.cpf === 'string' ? req.body.cpf.replace(/\D/g, '') : '';
     const telefone = typeof req.body.telefone === 'string' ? req.body.telefone.replace(/\D/g, '') : '';
@@ -261,6 +261,11 @@ app.post('/cadastro', cadastroLimiter, async (req, res) => {
         erro: 'Dados inválidos. Use senha com ao menos 10 caracteres, letras e números, além de CPF, telefone e congregação válidos.',
       });
     }
+
+    if (nome_exibicao != null && !textoValido(nome_exibicao, 2, 80)) {
+      return res.status(400).json({ erro: 'Use um nome de exibição entre 2 e 80 caracteres.' });
+    }
+    const nomePublico = nome_exibicao?.trim() ?? nome_completo.trim().split(/\s+/, 1)[0];
 
     // 1. Verifica se o email ou CPF já existem no banco
     const userExistente = await pool.query(
@@ -275,13 +280,13 @@ app.post('/cadastro', cadastroLimiter, async (req, res) => {
     const salt = await bcrypt.genSalt(10);
     const senhaHash = await bcrypt.hash(senha, salt);
 
-    // 3. Salva no banco com o CPF, Telefone, Foto e inicializa o nome_exibicao igual ao nome_completo
+    // 3. Salva os dados cadastrais e o nome de exibição separadamente.
     const query = `
       INSERT INTO usuarios (nome_completo, nome_exibicao, email, senha_hash, congregacao_id, cpf, telefone, foto_perfil)
-      VALUES ($1, $1, $2, $3, $4, $5, $6, $7)
+      VALUES ($1, $8, $2, $3, $4, $5, $6, $7)
       RETURNING id, nome_completo, nome_exibicao, email, nivel_acesso, status_conta;
     `;
-    const valores = [nome_completo, email, senhaHash, congregacao_id, cpf, telefone, foto_perfil || null];
+    const valores = [nome_completo, email, senhaHash, congregacao_id, cpf, telefone, foto_perfil || null, nomePublico];
     const resultado = profileMedia ? await profileMedia.createUser(query, valores) : await pool.query(query, valores);
 
     res.status(201).json({ 
@@ -1107,12 +1112,14 @@ app.post('/mural', verificarToken, somenteGestores, async (req, res) => {
 
     if (!textoValido(titulo, 1, 120) || !dataValida(data_inicio) || !dataValida(data_fim) ||
         data_inicio > data_fim || (descricao != null && !textoValido(descricao, 0, 2000)) ||
-        (local != null && !textoValido(local, 0, 180)) || tipo_midia !== 'imagem' || !midia || !imagemValida(midia)) {
+        (local != null && !textoValido(local, 0, 180)) || tipo_midia !== 'imagem') {
       return res.status(400).json({
         erro: 'Preencha título, período e uma imagem JPEG, PNG ou WebP válida.',
       });
     }
 
+    const { validateMuralImage } = require('./services/mural-image-input');
+    const imagem = await validateMuralImage(midia, MAX_IMAGE_BYTES);
     const query = `
       INSERT INTO mural_eventos (usuario_id, congregacao_id, titulo, descricao, local, tipo_midia, midia, data_inicio, data_fim)
       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
@@ -1125,11 +1132,11 @@ app.post('/mural', verificarToken, somenteGestores, async (req, res) => {
       descricao?.trim() || null,
       local?.trim() || null,
       tipo_midia,
-      midia,
+      imagem,
       data_inicio,
       data_fim,
     ];
-    const resultado = muralMedia && IMAGE_RE.test(midia)
+    const resultado = muralMedia
       ? await muralMedia.createPost(query, valores)
       : await pool.query(query, valores);
 

@@ -1,3 +1,5 @@
+import { MuralEventos } from './explore';
+import { useAgendaComMural } from '@/hooks/use-agenda-com-mural';
 
 import {
   apiFetch,
@@ -250,7 +252,8 @@ export default function TelaAgenda() {
   const hidratado = useHydrated();
   const reduzirMovimento = useReducedMotion();
   // Apenas navegadores largos exibem calendário e atividades em duas colunas.
-  const webDuasColunas = hidratado && Platform.OS === 'web' && larguraTela >= 980;
+  const comMural = useAgendaComMural();
+  const webDuasColunas = !comMural && hidratado && Platform.OS === 'web' && larguraTela >= 980;
   const alturaLinhaCalendario = webDuasColunas ? 54 : ALTURA_LINHA;
 
   const [indiceAtual, setIndiceAtual] = useState(() => {
@@ -867,9 +870,43 @@ export default function TelaAgenda() {
     'DEZEMBRO',
   ];
 
+  const novoEvento = usuario && canManage(usuario) ? (
+    <TouchableOpacity
+      style={
+        [styles.newButton, comMural && styles.botaoCompacto]
+      }
+      onPress={() =>
+        router.push(
+          '/criar-evento' as any
+        )
+      }
+      accessibilityRole="button"
+      activeOpacity={0.85}
+    >
+      <Ionicons
+        name="add-circle-outline"
+        size={22}
+        color={cores.bege}
+        style={{
+          marginRight: 8,
+        }}
+      />
+
+      <Text
+        style={
+          styles.newButtonText
+        }
+      >
+        Novo Evento
+      </Text>
+    </TouchableOpacity>
+  ) : null;
+
   return (
-    <View style={styles.container}>
-      <View style={styles.header}>
+    <View style={[styles.area, comMural && styles.areaDesktop]}>
+      <View style={[styles.area, comMural && styles.colunasDesktop]}>
+      <View testID="painel-agenda" style={[styles.container, comMural && styles.agendaDesktop]}>
+      <View style={[styles.header, comMural && styles.headerDesktop]}>
         <View style={styles.headerContent}>
           <Text accessibilityRole="header" style={styles.headerTitle}>
             Agenda
@@ -1197,53 +1234,21 @@ export default function TelaAgenda() {
 
             </View>
 
-            {/* NOVO EVENTO:
-                VISÍVEL SOMENTE PARA
-                ADMINISTRADORES AUTORIZADOS */}
-
-            {usuario &&
-              canManage(usuario) && (
-                <TouchableOpacity
-                  style={
-                    styles.newButton
-                  }
-                  onPress={() =>
-                    router.push(
-                      '/criar-evento' as any
-                    )
-                  }
-                  activeOpacity={0.85}
-                >
-                  <Ionicons
-                    name="add-circle-outline"
-                    size={22}
-                    color={cores.bege}
-                    style={{
-                      marginRight: 8,
-                    }}
-                  />
-
-                  <Text
-                    style={
-                      styles.newButtonText
-                    }
-                  >
-                    Novo Evento
-                  </Text>
-                </TouchableOpacity>
-              )}
-
+            {!comMural && novoEvento}
               </View>
               <View style={[styles.colunaEventos, webDuasColunas && styles.colunaEventosWeb]}>
             {/* ATIVIDADES DO MÊS */}
+            <View style={comMural && styles.tituloAtividades}>
 
             <Text
               style={
-                [styles.sectionTitle, webDuasColunas && styles.sectionTitleWeb]
+                [styles.sectionTitle, webDuasColunas && styles.sectionTitleWeb, comMural && styles.tituloCompacto]
               }
             >
               Atividades do Mês
             </Text>
+              {comMural && novoEvento}
+            </View>
 
             <Text style={styles.leitorTela} aria-live="polite" accessibilityLiveRegion="polite">
               {mesDaConsulta === null || erroCarregamento ? '' : carregando
@@ -2119,11 +2124,24 @@ export default function TelaAgenda() {
           </View>
         </View>
       </Modal>
+      </View>
+      {comMural && <View testID="painel-mural" style={styles.muralDesktop}><MuralEventos emPainel /></View>}
+      </View>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
+  area: { flex: 1, minHeight: 0 },
+  areaDesktop: { backgroundColor: cores.bege, paddingHorizontal: 24, paddingTop: 16 },
+  colunasDesktop: { flexDirection: 'row', gap: 24, width: '100%', maxWidth: 1460, alignSelf: 'center' },
+  agendaDesktop: { flex: 45, minWidth: 0, borderRadius: 18, overflow: 'hidden' },
+  muralDesktop: { flex: 55, minWidth: 0, borderRadius: 18, overflow: 'hidden' },
+  headerDesktop: { paddingTop: 14, paddingBottom: 14, minHeight: 84 },
+  tituloAtividades: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginBottom: 12 },
+  tituloCompacto: { flex: 1, marginBottom: 0 },
+  botaoCompacto: { height: 44, paddingHorizontal: 14, marginBottom: 0 },
+
   leitorTela: { position: 'absolute', width: 1, height: 1, overflow: 'hidden' },
   container: {
     flex: 1,

@@ -1,3 +1,4 @@
+import { useAgendaComMural } from '@/hooks/use-agenda-com-mural';
 import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { Animated, Easing, Platform, StyleSheet, View, useWindowDimensions } from 'react-native';
 import { Tabs, useSegments } from 'expo-router';
@@ -49,7 +50,7 @@ function IconeAba({ nome, cor, selecionado, reduzirMovimento }: { nome: NomeIcon
   );
 }
 
-function FundoBarraAnimado({ indiceAtual, reduzirMovimento }: { indiceAtual: number; reduzirMovimento: boolean }) {
+function FundoBarraAnimado({ indiceAtual, reduzirMovimento, comMural }: { indiceAtual: number; reduzirMovimento: boolean; comMural: boolean }) {
   const { bottom } = useSafeAreaInsets();
   const [largura, setLargura] = useState(0);
   const [progresso] = useState(() => new Animated.Value(indiceAtual));
@@ -67,8 +68,9 @@ function FundoBarraAnimado({ indiceAtual, reduzirMovimento }: { indiceAtual: num
     }).start();
   }, [progresso, indiceAtual, reduzirMovimento]);
 
-  const centros = ordemAbas.map((_, indice) =>
-    (indice + 0.5) * largura / ordemAbas.length - LARGURA_INDICADOR / 2,
+  const posicoes = comMural ? [0, 1] : [0, 1, 2];
+  const centros = posicoes.map((_, indice) =>
+    (indice + 0.5) * largura / posicoes.length - LARGURA_INDICADOR / 2,
   );
 
   return (
@@ -88,7 +90,7 @@ function FundoBarraAnimado({ indiceAtual, reduzirMovimento }: { indiceAtual: num
               bottom: bottom + 2,
               transform: [{
                 translateX: progresso.interpolate({
-                  inputRange: [0, 1, 2],
+                  inputRange: posicoes,
                   outputRange: centros,
                   extrapolate: 'clamp',
                 }),
@@ -106,7 +108,8 @@ export default function TabLayout() {
   const reduzirMovimento = useReducedMotion();
   const segmentos = useSegments();
   const nomeAtual = segmentos[segmentos.length - 1] as NomeAba | undefined;
-  const posicao = ordemAbas.indexOf(nomeAtual as NomeAba);
+  const comMural = useAgendaComMural();
+  const posicao = comMural ? Number(nomeAtual === 'perfil') : ordemAbas.indexOf(nomeAtual as NomeAba);
   const indiceAtual = posicao >= 0 ? posicao : 0;
   // Padrão de estado derivado: atualiza a direção antes de renderizar os ícones.
   // Evita acessar refs durante o render (React Compiler / Expo lint).
@@ -123,7 +126,7 @@ export default function TabLayout() {
           tabBarInactiveTintColor: CINZA,
           headerShown: false,
           tabBarStyle: { backgroundColor: BEGE },
-          tabBarBackground: () => <FundoBarraAnimado indiceAtual={indiceAtual} reduzirMovimento={reduzirMovimento} />,
+          tabBarBackground: () => <FundoBarraAnimado comMural={comMural} indiceAtual={indiceAtual} reduzirMovimento={reduzirMovimento} />,
           // Transição carrossel: direção baseada na ordem das abas.
           transitionSpec: {
             animation: 'timing',
@@ -144,8 +147,8 @@ export default function TabLayout() {
         <Tabs.Screen
           name="agenda"
           options={{
-            title: 'Agenda',
-            tabBarAccessibilityLabel: 'Agenda',
+            title: comMural ? 'Agenda e Eventos' : 'Agenda',
+            tabBarAccessibilityLabel: comMural ? 'Agenda e Eventos' : 'Agenda',
             tabBarIcon: ({ color, focused }) =>
               <IconeAba nome="calendar" cor={typeof color === 'string' ? color : CINZA} selecionado={focused} reduzirMovimento={reduzirMovimento} />,
           }}
@@ -153,6 +156,7 @@ export default function TabLayout() {
         <Tabs.Screen
           name="explore"
           options={{
+            href: comMural ? null : undefined,
             title: 'Eventos',
             tabBarAccessibilityLabel: 'Eventos',
             tabBarIcon: ({ color, focused }) =>
