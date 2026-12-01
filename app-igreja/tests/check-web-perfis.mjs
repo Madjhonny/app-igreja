@@ -274,18 +274,37 @@ export async function verificarPerfis({ novoContexto, origin, pool, users, congr
     assert.equal((await pool.query('SELECT titulo FROM mural_eventos WHERE id=$1', [post.id])).rows[0].titulo, titulo);
     await master.getByRole('button', { name: 'OK', exact: true }).click();
     const card = master.getByTestId(`mural-card-${post.id}`);
-    const nomeOriginal = (await estado(users.Master)).nome_exibicao;
+    const { nome_exibicao: nomeOriginal, bio: bioOriginal } = await estado(users.Master);
     const nomeEscolhido = 'Mestre ADP E2E';
-    assert.equal((await chamada(master, '/usuarios/perfil', 'PUT', { nome_exibicao: nomeEscolhido })).status, 200);
+    const bioPublica = 'Primeira linha da biografia.\n' + 'Palavra'.repeat(30);
+    assert.equal((await chamada(master, '/usuarios/perfil', 'PUT', { nome_exibicao: nomeEscolhido, bio: bioPublica })).status, 200);
     await admin.goto(origin + '/explore');
     const cardPublicado = admin.getByTestId(`mural-card-${post.id}`);
     await cardPublicado.getByText(nomeEscolhido, { exact: true }).waitFor();
     assert.equal(await cardPublicado.getByText(nomeOriginal, { exact: true }).count(), 0);
+    await cardPublicado.getByRole('button', { name: 'Perfil de ' + nomeEscolhido, exact: true }).click();
+    await admin.waitForURL('**/perfil-publico?id=*');
+    const sobre = admin.getByTestId('perfil-publico-sobre');
+    await sobre.getByRole('heading', { name: 'Sobre' }).waitFor();
+    const dimensoesAdmin = admin.viewportSize();
+    for (const width of [2560, 320]) {
+      await admin.setViewportSize({ width, height: 640 });
+      assert.equal(await sobre.getByText('Primeira linha da biografia.', { exact: false }).textContent(), bioPublica);
+      const box = await sobre.boundingBox();
+      assert.ok(box && Math.abs(box.x + box.width / 2 - width / 2) <= 2);
+      assert.ok(box.width >= Math.min(width - 40, 640) - 1 && box.width <= Math.min(width - 40, 640) + 1);
+      assert.ok(await sobre.evaluate(el => el.scrollWidth <= el.clientWidth + 1 && document.documentElement.scrollWidth <= innerWidth));
+      if (width === 2560) await admin.screenshot({ path: join(capturas, 'perfil-publico.png') });
+    }
+    await admin.setViewportSize(dimensoesAdmin);
+    await admin.getByRole('button', { name: 'Voltar', exact: true }).click();
+    await cardPublicado.waitFor();
+    console.log('OK perfil público: Sobre centralizado, biografia longa sem cortes e retorno ao mural.');
     await admin.getByTestId(`mural-card-${postId}`).getByLabel('Ver comentários', { exact: true }).click();
     const comentarioAnterior = admin.getByTestId('mural-modal-comentarios')
       .getByText('Comentário de outro usuário E2E', { exact: true }).locator('..');
     await comentarioAnterior.getByText(nomeEscolhido, { exact: true }).waitFor();
-    assert.equal((await chamada(master, '/usuarios/perfil', 'PUT', { nome_exibicao: nomeOriginal })).status, 200);
+    assert.equal((await chamada(master, '/usuarios/perfil', 'PUT', { nome_exibicao: nomeOriginal, bio: bioOriginal })).status, 200);
     console.log('OK perfil: o novo nome de exibição aparece em publicações e comentários anteriores.');
 
     await card.getByRole('button', { name: 'Opções da publicação' }).click();

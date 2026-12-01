@@ -1,6 +1,6 @@
 import { authenticatedFetch } from '@/services/session';
 import React, { useCallback, useState, useEffect } from 'react';
-import { StyleSheet, Text, View, Image, TouchableOpacity, ActivityIndicator } from 'react-native';
+import { StyleSheet, Text, View, Image, TouchableOpacity, ActivityIndicator, Platform, ScrollView } from 'react-native';
 import { router, useLocalSearchParams, Stack } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 
@@ -58,7 +58,7 @@ export default function TelaPerfilPublico() {
           </TouchableOpacity>
         </View>
       ) : (
-        <View style={styles.profileContainer}>
+        <ScrollView contentContainerStyle={[styles.profileContainer, Platform.OS === 'web' && styles.profileWeb]}>
           {perfil?.foto_perfil ? (
             <Image source={{ uri: perfil.foto_perfil }} style={styles.avatar} />
           ) : (
@@ -69,11 +69,11 @@ export default function TelaPerfilPublico() {
 
           <Text style={styles.nome}>{perfil?.nome_exibicao || 'Usuário'}</Text>
           
-          <View style={styles.bioBox}>
-            <Text style={styles.bioTitle}>Sobre</Text>
+          <View testID="perfil-publico-sobre" style={styles.bioBox}>
+            <Text accessibilityRole="header" style={styles.bioTitle}>Sobre</Text>
             <Text style={styles.bioText}>{perfil?.bio || 'Este usuário ainda não adicionou uma biografia.'}</Text>
           </View>
-        </View>
+        </ScrollView>
       )}
     </View>
   );
@@ -86,6 +86,7 @@ const styles = StyleSheet.create({
   headerTitle: { color: '#F7F5EC', fontSize: 20, fontWeight: 'bold' },
   loadingContainer: { flex: 1, justifyContent: 'center', alignItems: 'center' },
   profileContainer: { alignItems: 'center', padding: 30 },
+  profileWeb: { width: '100%', maxWidth: 680, alignSelf: 'center', paddingHorizontal: 20 },
   avatar: { width: 120, height: 120, borderRadius: 60, borderWidth: 3, borderColor: '#2A4B4C', marginBottom: 20 },
   avatarPlaceholder: { width: 120, height: 120, borderRadius: 60, backgroundColor: '#E2EAE9', justifyContent: 'center', alignItems: 'center', borderWidth: 3, borderColor: '#2A4B4C', marginBottom: 20 },
   nome: { fontSize: 22, fontWeight: 'bold', color: '#2A4B4C', marginBottom: 20, textAlign: 'center' },
