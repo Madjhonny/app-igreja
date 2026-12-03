@@ -78,6 +78,20 @@ export default function TelaDadosSeguranca() {
           </View>
           <Ionicons name="chevron-forward" size={20} color="#2A4B4C" />
         </TouchableOpacity>
+
+        <TouchableOpacity
+          accessibilityRole="button"
+          accessibilityLabel="Consultar informações sobre privacidade e uso dos dados"
+          style={styles.securityButton}
+          onPress={() => router.push('/privacidade')}
+        >
+          <Ionicons name="shield-checkmark-outline" size={21} color="#2A4B4C" />
+          <View style={{ flex: 1 }}>
+            <Text style={styles.securityTitle}>Privacidade e uso dos dados</Text>
+            <Text style={styles.securityDescription}>Saiba quais dados são utilizados no Agenda ADP.</Text>
+          </View>
+          <Ionicons name="chevron-forward" size={20} color="#2A4B4C" />
+        </TouchableOpacity>
       </View>
     </ScrollView>
   );
