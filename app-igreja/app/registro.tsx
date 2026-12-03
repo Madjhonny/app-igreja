@@ -485,6 +485,22 @@ export default function TelaRegistro() {
               </TouchableOpacity>
             )}
 
+            <View style={{ marginTop: 6, marginBottom: 18, alignItems: 'center', gap: 7 }}>
+              <Text style={{ color: cores.verdeTexto, fontSize: 13, textAlign: 'center', lineHeight: 19 }}>
+                Antes de criar sua conta, conheça os dados utilizados pelo Agenda ADP.
+              </Text>
+              <TouchableOpacity
+                onPress={() => router.push('/privacidade')}
+                accessibilityRole="link"
+                accessibilityLabel="Entenda como seus dados são utilizados"
+                style={{ padding: 8, minHeight: 44, justifyContent: 'center' }}
+              >
+                <Text style={{ color: cores.verde, fontSize: 14, fontWeight: '700', textDecorationLine: 'underline' }}>
+                  Privacidade e uso dos dados
+                </Text>
+              </TouchableOpacity>
+            </View>
+
             <TouchableOpacity
               style={[styles.saveButton, carregando && styles.buttonDisabled]}
               onPress={fazerCadastro}
