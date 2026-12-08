@@ -50,6 +50,10 @@ export function createPushPreference(deps: Dependencies) {
     },
     enable: (api: string, userId: number, auth: string) => serial(() => activate(api, userId, auth, true)),
     disable: (api: string) => serial(async () => { const record = await deps.read(); return !record || revoke(api, record); }),
+    forget: (userId: number) => serial(async () => {
+      const record = await deps.read();
+      if (record?.userId === userId) await deps.remove();
+    }),
     reconcile: (api: string, userId: number | null, auth: string | null) => serial(async () => {
       const record = await deps.read();
       if (!record) return;

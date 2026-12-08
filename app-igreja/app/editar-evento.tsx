@@ -1,4 +1,7 @@
 import { useAppDialog } from '@/components/app-dialog';
+import { CamposProgramacao } from '@/components/campos-programacao';
+import { CalendarioProgramacao } from '@/components/calendario-programacao';
+import { ajustarProgramacao, diasSemProgramacao, duracaoProgramada, type DiaProgramado } from '@/services/programacao-diaria';
 import { useHydrated } from '@/hooks/use-hydrated';
 import { apiFetch, authenticatedFetch } from '@/services/session';
 import React, { useEffect, useMemo, useState } from 'react';
@@ -74,6 +77,36 @@ function FormularioEditarEvento() {
   const dataFimOriginal = primeiroParametro(params.data_fim) || dataInicioOriginal;
   const horarioOriginal = primeiroParametro(params.horario);
   const eventoId = primeiroParametro(params.id);
+  const temProgramacao = primeiroParametro(params.programacao) === 'sim';
+  const [programacao, setProgramacao] = useState<DiaProgramado[]>([]);
+  const [erroProgramacao, setErroProgramacao] = useState('');
+  const [tentativaProgramacao, setTentativaProgramacao] = useState(0);
+  const [campoProgramacao, setCampoProgramacao] = useState<'inicio' | 'fim' | null>(null);
+  const [fimProgramacao, setFimProgramacao] = useState(dataFimOriginal?.slice(0, 10) ?? '');
+  const [diasExcluidos, setDiasExcluidos] = useState(new Set<string>());
+  const primeiroDia = programacao[0];
+  const ultimoDia = programacao.at(-1);
+  useEffect(() => {
+    if (!temProgramacao || !eventoId) return;
+    const controller = new AbortController();
+    void authenticatedFetch('/eventos/' + encodeURIComponent(eventoId), { signal: controller.signal })
+      .then(async resposta => {
+        const dados = await resposta.json();
+        if (!resposta.ok || !Array.isArray(dados.programacao) || !dados.programacao.length) {
+          throw new Error('Programação indisponível.');
+        }
+        if (!controller.signal.aborted) {
+          const inicio = dados.data_inicio.slice(0, 10);
+          const fim = dados.data_fim.slice(0, 10);
+          setProgramacao(dados.programacao);
+          setFimProgramacao(fim);
+          setDiasExcluidos(diasSemProgramacao(inicio, fim, dados.programacao));
+        }
+      }).catch(() => {
+        if (!controller.signal.aborted) setErroProgramacao('Não foi possível carregar a programação.');
+      });
+    return () => controller.abort();
+  }, [eventoId, temProgramacao, tentativaProgramacao]);
   const duracaoDias = useMemo(() => {
     if (!dataInicioOriginal || !dataFimOriginal) return 0;
     const inicio = new Date(`${dataInicioOriginal.split('T')[0]}T12:00:00`);
@@ -155,7 +188,16 @@ function FormularioEditarEvento() {
       ? lerDataHoraWeb(dataWeb, horaWeb)
       : dataEvento;
 
-    if (!dataParaSalvar) {
+    if (temProgramacao && !primeiroDia) return;
+    if (primeiroDia && programacao.some(dia => {
+      const duracao = duracaoProgramada(dia);
+      return !Number.isFinite(duracao) || duracao < 15 || duracao >= 1440 ||
+        (dia.termina_no_dia_seguinte && dia.data === fimProgramacao);
+    })) {
+      mostrarDialogo('Confira a programação', 'Cada dia precisa de horários válidos. Se a atividade terminar no dia seguinte, inclua essa data no período.');
+      return;
+    }
+    if (!primeiroDia && !dataParaSalvar) {
       mostrarDialogo(
         'Data ou horario invalido',
         'Informe a data como DD/MM/AAAA e o horario como HH:MM.'
@@ -163,12 +205,13 @@ function FormularioEditarEvento() {
       return;
     }
 
-    const dataFormatadaDB = formatarDataBanco(dataParaSalvar);
-    const dataFim = new Date(dataParaSalvar);
+    const dataBase = dataParaSalvar ?? dataEvento;
+    const dataFormatadaDB = formatarDataBanco(dataBase);
+    const dataFim = new Date(dataBase);
     dataFim.setDate(dataFim.getDate() + duracaoDias);
 
-    const horas = String(dataParaSalvar.getHours()).padStart(2, '0');
-    const minutos = String(dataParaSalvar.getMinutes()).padStart(2, '0');
+    const horas = String(dataBase.getHours()).padStart(2, '0');
+    const minutos = String(dataBase.getMinutes()).padStart(2, '0');
     const horarioDB = `${horas}:${minutos}`;
 
     setCarregando(true);
@@ -178,9 +221,10 @@ function FormularioEditarEvento() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           titulo: titulo.trim(),
-          data_inicio: dataFormatadaDB,
-          data_fim: formatarDataBanco(dataFim),
-          horario: horarioDB,
+          data_inicio: primeiroDia?.data ?? dataFormatadaDB,
+          data_fim: primeiroDia ? fimProgramacao : formatarDataBanco(dataFim),
+          horario: primeiroDia?.inicio ?? horarioDB,
+          ...(primeiroDia ? { programacao } : {}),
           congregacao_id: Number(congregacaoId),
           legenda: primeiroParametro(params.legenda) || '',
           confirmar_conflito: confirmarConflito,
@@ -259,6 +303,44 @@ function FormularioEditarEvento() {
             onChangeText={setTitulo}
           />
 
+          {primeiroDia && ultimoDia ? (
+            <>
+              <CamposProgramacao inicio={primeiroDia.data} fim={fimProgramacao} dias={programacao}
+                abrirData={setCampoProgramacao}
+                alterarDia={(data, valores) => setProgramacao(dias => dias.map(dia => dia.data === data ? { ...dia, ...valores } : dia))}
+                confirmarCopia={programacao.slice(1).some(dia => dia.inicio !== primeiroDia.inicio ||
+                  dia.termino !== primeiroDia.termino || dia.termina_no_dia_seguinte !== primeiroDia.termina_no_dia_seguinte)}
+                copiarHorario={() => setProgramacao(dias => dias.map(dia => ({ ...primeiroDia, data: dia.data })))} />
+              {campoProgramacao && (
+                <CalendarioProgramacao data={campoProgramacao === 'fim' ? fimProgramacao : primeiroDia.data}
+                  minima={campoProgramacao === 'fim' ? primeiroDia.data : undefined}
+                  titulo={campoProgramacao === 'fim' ? 'Selecione a data de término' : 'Selecione a data de início'}
+                  fechar={() => setCampoProgramacao(null)}
+                  selecionar={(data) => {
+                    const inicio = campoProgramacao === 'inicio' ? data : primeiroDia.data;
+                    const fim = campoProgramacao === 'fim' ? data : fimProgramacao < inicio ? inicio : fimProgramacao;
+                    const ajustada = ajustarProgramacao(inicio, fim, programacao, primeiroDia, diasExcluidos);
+                    if (ajustada.length) {
+                      setProgramacao(ajustada);
+                      setFimProgramacao(fim);
+                    }
+                    setCampoProgramacao(null);
+                  }} />
+              )}
+            </>
+          ) : temProgramacao ? (
+            <>
+              <Text accessibilityRole={erroProgramacao ? 'alert' : undefined}>
+                {erroProgramacao || 'Carregando programação…'}
+              </Text>
+              {!!erroProgramacao && (
+                <TouchableOpacity accessibilityRole="button" onPress={() => { setErroProgramacao(''); setTentativaProgramacao(n => n + 1); }}>
+                  <Text style={styles.label}>Tentar novamente</Text>
+                </TouchableOpacity>
+              )}
+            </>
+          ) : (
+            <>
           <Text style={styles.label}>Data</Text>
           <TouchableOpacity style={styles.selectInput} onPress={() => setMostrarCalendario(true)}>
             <Text style={styles.selectTextFilled}>📅 {textoDataVisivel}</Text>
@@ -315,6 +397,9 @@ function FormularioEditarEvento() {
                 onChange={aoMudarHora}
               />
             )
+          )}
+
+            </>
           )}
 
           <Text style={styles.label}>Congregação / Local</Text>

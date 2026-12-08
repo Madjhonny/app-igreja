@@ -44,7 +44,10 @@ test('HTTP + PostgreSQL real: interesses privados', {
         for (const filename of [
             '001_initial_schema.sql',
             '003_password_recovery.sql',
-            '20261124_mural_interesses.sql'
+            '20261124_mural_interesses.sql',
+            '20261207_programacao_diaria.sql',
+            '20261208_marcador_evento_publicado.sql',
+            '20261209_exclusao_conta.sql',
         ]) {
             const sql = await readFile(
                 path.join(__dirname, '../migrations', filename),

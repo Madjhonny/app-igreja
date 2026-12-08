@@ -88,6 +88,12 @@ function createProfileStorage({ pool, media, links }) {
       return true;
     });
   }
+  async function listPending() {
+    const result = await pool.query(`SELECT public_id FROM profile_cloudinary_assets
+      WHERE user_id IS NULL AND created_at < CURRENT_TIMESTAMP - INTERVAL '1 hour'
+      ORDER BY created_at, public_id LIMIT 20`);
+    return result.rows.map(row => row.public_id);
+  }
   async function updateUser(query, values, viewer) {
     const photo = values[2];
     const asset = await prepare(photo);
@@ -118,6 +124,6 @@ function createProfileStorage({ pool, media, links }) {
     if (!row || media.parse(row.foto_perfil)?.publicId !== query.asset) return null;
     return media.read(row.foto_perfil);
   }
-  return { createUser, updateUser, cleanup, get, links };
+  return { createUser, updateUser, cleanup, listPending, get, links };
 }
 module.exports = { createProfileLinks, createProfileStorage };

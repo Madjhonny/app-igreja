@@ -86,6 +86,7 @@ function prepararAmbiente() {
   };
 
   const mocks = {
+    './services/programacao-diaria': require('../services/programacao-diaria'),
     './services/monitoring': require('../services/monitoring'),
     express,
     cors: () => () => {},

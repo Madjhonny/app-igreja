@@ -5,6 +5,7 @@ import { ApiTimeoutError, fetchWithResilience } from './network';
 import { createClientMonitor } from './client-monitoring';
 import { createPublicCache } from './public-cache';
 import { pushPreference } from './push-native';
+import { pushOfferKey } from './push-onboarding';
 
 const DEFAULT_API_URL = 'https://app-igreja-eks0.onrender.com';
 
@@ -101,13 +102,15 @@ export function apiUrl(pathOrUrl: string) {
   return `${API_URL}/${pathOrUrl.replace(/^\/+/, '')}`;
 }
 
-export async function clearSession(expectedToken?: string, reason?: string) {
+export async function clearSession(expectedToken?: string, reason?: string, contaExcluida?: number) {
   if (expectedToken && await getSessionToken() !== expectedToken) return;
-  await pushPreference.disable(API_URL).catch(() => false);
+  if (contaExcluida == null) await pushPreference.disable(API_URL).catch(() => false);
+  else await pushPreference.forget(contaExcluida).catch(() => undefined);
   if (expectedToken && await getSessionToken() !== expectedToken) return;
   publicCache.clear();
   if (Platform.OS !== 'web') await SecureStore.deleteItemAsync(TOKEN_KEY);
-  await AsyncStorage.multiRemove([TOKEN_KEY, USER_KEY, KEEP_KEY, GUEST_KEY]);
+  await AsyncStorage.multiRemove([TOKEN_KEY, USER_KEY, KEEP_KEY, GUEST_KEY,
+    ...(contaExcluida == null ? [] : [pushOfferKey(API_URL, contaExcluida)])]);
   emit({ user: null, reason });
 }
 

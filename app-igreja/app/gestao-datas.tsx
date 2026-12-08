@@ -1,3 +1,7 @@
+import { CalendarioProgramacao } from '@/components/calendario-programacao';
+import { ConflitosProgramacao, type ConflitoProgramacao } from '@/components/conflitos-programacao';
+import { CamposProgramacao } from '@/components/campos-programacao';
+import { ajustarProgramacao, diasSemProgramacao, deslocarData, duracaoProgramada, rotuloDiaProgramado, trechosNoDia, type DiaProgramado } from '@/services/programacao-diaria';
 import { useAppDialog } from '@/components/app-dialog';
 import { useHydrated } from '@/hooks/use-hydrated';
 import { API_URL, apiFetch, getSessionToken } from '@/services/session';
@@ -77,7 +81,12 @@ export default function TelaGestaoDatas() {
   const [criacaoRapidaVisivel, setCriacaoRapidaVisivel] = useState(false);
   const [listaCongregacoesAberta, setListaCongregacoesAberta] = useState(false);
   const [posicaoCriacaoRapida, setPosicaoCriacaoRapida] = useState({ left: 12, top: 80 });
-  const [horarioFim, setHorarioFim] = useState('20:30');
+  const [programacao, setProgramacao] = useState<DiaProgramado[]>([]);
+  const [diasExcluidos, setDiasExcluidos] = useState(new Set<string>());
+  const [revisaoConflitos, setRevisaoConflitos] = useState<{ confirmacao: string; conflitos: ConflitoProgramacao[] } | null>(null);
+  const [erroConflitos, setErroConflitos] = useState('');
+  const [horarioPadrao, setHorarioPadrao] = useState({ inicio: '19:30', termino: '20:30', termina_no_dia_seguinte: false });
+  const [campoData, setCampoData] = useState<'inicio' | 'fim'>('fim');
   const [titulo, setTitulo] = useState('');
   const [legenda, setLegenda] = useState('');
   const [congregacaoId, setCongregacaoId] = useState('');
@@ -93,13 +102,9 @@ export default function TelaGestaoDatas() {
   const [modalCalendarioVisivel, setModalCalendarioVisivel] =
     useState(false);
 
-  const [horario, setHorario] = useState('19:30');
   const [marcadorSelecionado, setMarcadorSelecionado] =
     useState('NORMAL');
   const mostrarObservacoes = marcadorSelecionado === 'REVISAR' || marcadorSelecionado === 'CONFLITO';
-  const inicioMinutos = horaEmMinutos(horario);
-  const fimMinutos = horaEmMinutos(horarioFim, true);
-  const terminoDiaSeguinte = inicioMinutos !== null && fimMinutos !== null && fimMinutos <= inicioMinutos;
   // Mantém os campos e botões acessíveis quando a lista ou as observações são exibidas.
   const alturaCriacaoRapida = 470 + (listaCongregacoesAberta ? 150 : 0) + (mostrarObservacoes ? 140 : 0);
   const topCriacaoRapida = Math.max(12, Math.min(posicaoCriacaoRapida.top, windowHeight - alturaCriacaoRapida - 12));
@@ -158,14 +163,19 @@ export default function TelaGestaoDatas() {
     setAnoAtual(ano);
   };
 
-  function obterEventosDoDia(data: string) {
-    return eventosPlanejados
-      .filter((ev) => {
-        const inicio = normalizarData(ev.data_inicio);
-        const fim = normalizarData(ev.data_fim || ev.data_inicio);
-
-        return data >= inicio && data <= fim;
-      })
+  function obterEventosDoDia(data: string, exibirTrechos = false) {
+    return eventosPlanejados.flatMap(ev => {
+      if (ev.programacao?.length) {
+        const trechos = trechosNoDia(ev.programacao, data);
+        const principal = trechos.find(trecho => trecho.dataOrigem === data) ?? trechos[0];
+        return (exibirTrechos ? trechos : principal ? [principal] : []).map(trecho => ({
+          ...ev, horario: trecho.horario, duracao_minutos: trecho.duracao, dataProgramada: trecho.dataOrigem,
+        }));
+      }
+      const inicio = normalizarData(ev.data_inicio);
+      const fim = normalizarData(ev.data_fim || ev.data_inicio);
+      return data >= inicio && data <= fim ? [ev] : [];
+    })
       .sort((a, b) =>
         String(a.horario || '').localeCompare(String(b.horario || ''))
       );
@@ -176,6 +186,9 @@ export default function TelaGestaoDatas() {
     const fimMes = formatarData(new Date(ano, mes + 1, 0));
 
     return eventosPlanejados.filter((ev) => {
+      if (ev.programacao?.length) return (ev.programacao as DiaProgramado[]).some(dia =>
+        dia.data <= fimMes && (dia.data >= inicioMes ||
+          (dia.termina_no_dia_seguinte && dia.termino !== '00:00' && deslocarData(dia.data, 1) >= inicioMes)));
       const inicio = normalizarData(ev.data_inicio);
       const fim = normalizarData(ev.data_fim || ev.data_inicio);
 
@@ -309,8 +322,11 @@ export default function TelaGestaoDatas() {
     setLegenda('');
     setCongregacaoId('');
     setNomeCongregacaoSelecionada('Selecionar congregação');
-    setHorario(horarioInicial);
-    setHorarioFim(calcularHorarioFinal(horarioInicial, 60));
+    const fim = calcularHorarioFinal(horarioInicial, 60, true);
+    const padrao = { inicio: horarioInicial, termino: fim === '24:00' ? '00:00' : fim, termina_no_dia_seguinte: fim <= horarioInicial || fim === '24:00' };
+    setHorarioPadrao(padrao);
+    setDiasExcluidos(new Set());
+    setProgramacao([{ ...padrao, data: dataFormatada }]);
     setMarcadorSelecionado('NORMAL');
   };
 
@@ -344,8 +360,17 @@ export default function TelaGestaoDatas() {
     setDataInicio(normalizarData(evento.data_inicio));
     setDataFim(normalizarData(evento.data_fim || evento.data_inicio));
     const inicio = String(evento.horario || '19:30').slice(0, 5);
-    setHorario(inicio);
-    setHorarioFim(calcularHorarioFinal(inicio, Number(evento.duracao_minutos ?? 60), true));
+    const fim = calcularHorarioFinal(inicio, Number(evento.duracao_minutos ?? 60), true);
+    const padrao = evento.programacao?.[0] ?? { inicio, termino: fim === '24:00' ? '00:00' : fim, termina_no_dia_seguinte: fim <= inicio || fim === '24:00' };
+    setHorarioPadrao(padrao);
+    const inicioProgramacao = normalizarData(evento.data_inicio);
+    const fimProgramacao = normalizarData(evento.data_fim || evento.data_inicio);
+    setDiasExcluidos(evento.programacao?.length
+      ? diasSemProgramacao(inicioProgramacao, fimProgramacao, evento.programacao)
+      : new Set());
+    setProgramacao(evento.programacao?.length
+      ? evento.programacao
+      : ajustarProgramacao(inicioProgramacao, fimProgramacao, [], padrao));
     setCongregacaoId(String(evento.congregacao_id || ''));
     setNomeCongregacaoSelecionada(evento.congregacao || congregacoes.find(c => String(c.id) === String(evento.congregacao_id))?.nome || 'Selecionar congregação');
     setMarcadorSelecionado(novoMarcador || evento.marcador || 'NORMAL');
@@ -365,37 +390,47 @@ export default function TelaGestaoDatas() {
   // SELEÇÃO DE DATAS
   // =====================================================
 
-  const selecionarDiaCalendario = (diaStr: string) => {
-    if (!dataInicio || (dataInicio && dataFim)) {
-      setDataInicio(diaStr);
-      setDataFim(null);
-    } else if (dataInicio && !dataFim) {
-      if (diaStr < dataInicio) {
-        setDataFim(dataInicio);
-        setDataInicio(diaStr);
-      } else {
-        setDataFim(diaStr);
-      }
-    }
+  const abrirData = (campo: 'inicio' | 'fim') => {
+    const data = campo === 'inicio' ? dataInicio : dataFim ?? dataInicio;
+    if (!data) return;
+    setCampoData(campo);
+    setModalCalendarioVisivel(true);
   };
 
-  const confirmarDatas = () => {
-    if (!dataInicio) {
-      return mostrarDialogo('Atenção', 'Selecione a data.');
-    }
-
-    if (!dataFim) {
-      setDataFim(dataInicio);
-    }
-
+  const selecionarDiaCalendario = (data: string) => {
+    const inicio = campoData === 'inicio' ? data : dataInicio;
+    if (!inicio || (campoData === 'fim' && data < inicio)) return;
+    const fim = campoData === 'fim' ? data : dataFim && dataFim >= inicio ? dataFim : inicio;
+    setDataInicio(inicio);
+    setDataFim(fim);
+    setProgramacao(atuais => ajustarProgramacao(inicio, fim, atuais, horarioPadrao, diasExcluidos));
     setModalCalendarioVisivel(false);
   };
 
-  // =====================================================
-  // SALVAR EVENTO
-  // =====================================================
+  const alterarDia = (data: string, valores: Partial<DiaProgramado>) => {
+    setProgramacao(atuais => atuais.map(dia => dia.data === data ? { ...dia, ...valores } : dia));
+  };
 
-  const salvarEventoRascunho = async (criacaoRapida = false) => {
+  const copiarHorario = () => {
+    const primeiro = programacao[0];
+    if (!primeiro) return;
+    const { inicio, termino, termina_no_dia_seguinte } = primeiro;
+    setProgramacao(dias => dias.map(dia => ({ ...dia, inicio, termino, termina_no_dia_seguinte })));
+  };
+
+  const camposProgramacao = dataInicio && (
+    <CamposProgramacao inicio={dataInicio} fim={dataFim ?? dataInicio} dias={programacao}
+      abrirData={abrirData} alterarDia={alterarDia} copiarHorario={copiarHorario}
+      confirmarCopia={programacao.slice(1).some(dia =>
+        (dia.inicio !== horarioPadrao.inicio || dia.termino !== horarioPadrao.termino ||
+          dia.termina_no_dia_seguinte !== horarioPadrao.termina_no_dia_seguinte) &&
+        (dia.inicio !== programacao[0].inicio || dia.termino !== programacao[0].termino ||
+          dia.termina_no_dia_seguinte !== programacao[0].termina_no_dia_seguinte))} />
+  );
+
+  const salvarEventoRascunho = async (confirmacao?: {
+    chave: string; marcador: string; anteriores: Record<string, string>;
+  }) => {
     if (salvandoRef.current || publicandoRef.current) return;
     if (!titulo.trim()) {
       return mostrarAviso('Atenção', 'Informe o título do evento.');
@@ -411,13 +446,16 @@ export default function TelaGestaoDatas() {
     }
 
     const editando = rascunhoEditandoId !== null;
-    if (inicioMinutos === null || fimMinutos === null) {
-      return mostrarAviso('Horário inválido', 'Informe os horários no formato HH:MM. O término pode ser 24:00.');
+    const diaInvalido = programacao.find(dia => {
+      const duracao = duracaoProgramada(dia);
+      return !Number.isFinite(duracao) || duracao < 15 || duracao >= 1440;
+    });
+    if (diaInvalido) {
+      return mostrarAviso('Horário inválido', 'Confira os horários de ' + rotuloDiaProgramado(diaInvalido.data) + '. Use HH:MM e uma duração mínima de 15 minutos.');
     }
-    // Preserva atividades que terminam no dia seguinte, já permitidas no formulário completo.
-    const duracao = fimMinutos - inicioMinutos + (!criacaoRapida && terminoDiaSeguinte ? 1440 : 0);
-    if (duracao < 15 || duracao > 1440) {
-      return mostrarAviso('Horário inválido', 'A atividade deve durar pelo menos 15 minutos e no máximo 24 horas. Na criação rápida, o término deve ser posterior ao início.');
+    if (!programacao.length) return mostrarAviso('Atenção', 'Selecione um período com ao menos um dia programado.');
+    if (programacao.some(dia => dia.termina_no_dia_seguinte && dia.data === (dataFim ?? dataInicio))) {
+      return mostrarAviso('Término fora do período', 'Estenda a data de término para incluir o dia seguinte.');
     }
 
     salvandoRef.current = true;
@@ -433,16 +471,22 @@ export default function TelaGestaoDatas() {
           titulo: titulo.trim(),
           data_inicio: dataInicio,
           data_fim: dataFim || dataInicio,
-          horario,
-          duracao_minutos: duracao,
+          programacao,
           congregacao_id: congregacaoId,
           ...(mostrarObservacoes ? { legenda: legenda.trim() } : {}),
-          marcador: marcadorSelecionado,
+          marcador: confirmacao?.marcador ?? marcadorSelecionado,
+          ...(confirmacao ? { confirmacao_conflitos: confirmacao.chave, marcadores_conflitos: confirmacao.anteriores } : {}),
         }),
       });
       const dados = await resp.json();
+      if (resp.status === 409 && dados.codigo === 'CONFLITOS_PROGRAMACAO') {
+        setErroConflitos('');
+        setRevisaoConflitos({ confirmacao: dados.confirmacao, conflitos: dados.conflitos });
+        return;
+      }
       if (!resp.ok || !dados.evento?.id) {
-        mostrarAviso('Erro', dados.erro || 'Não foi possível salvar.');
+        if (confirmacao) setErroConflitos(dados.erro || 'Não foi possível salvar.');
+        else mostrarAviso('Erro', dados.erro || 'Não foi possível salvar.');
         return;
       }
 
@@ -450,10 +494,14 @@ export default function TelaGestaoDatas() {
       // Usa o evento confirmado pela API; não precisa consultar a lista inteira novamente.
       revisaoLocalRef.current += 1;
       setEventosPlanejados(atuais => ordenarEventos([
-        ...atuais.filter(ev => !editando || String(ev.id) !== String(rascunhoEditandoId)),
+        ...atuais.filter(ev => !editando || String(ev.id) !== String(rascunhoEditandoId)).map(ev => {
+          const marcador = dados.marcadores?.['rascunho:' + ev.id];
+          return marcador ? { ...ev, marcador } : ev;
+        }),
         { ...dados.evento, congregacao: congregacao?.nome || nomeCongregacaoSelecionada },
       ]));
       setModalCriarVisivel(false);
+      setRevisaoConflitos(null);
       setCriacaoRapidaVisivel(false);
       setRascunhoEditandoId(null);
       setMensagemOperacao(dados.conflitoDetectado
@@ -465,7 +513,8 @@ export default function TelaGestaoDatas() {
       }
     } catch (error) {
       console.error('Erro ao salvar rascunho:', error);
-      mostrarAviso('Erro', 'Falha de conexão com o servidor.');
+      if (confirmacao) setErroConflitos('Falha de conexão com o servidor.');
+      else mostrarAviso('Erro', 'Falha de conexão com o servidor.');
     } finally {
       salvandoRef.current = false;
       setSalvandoRascunho(false);
@@ -556,6 +605,31 @@ export default function TelaGestaoDatas() {
     // A própria opção "Remover do Planejamento" inicia a exclusão.
     // Sem confirmação bloqueante na Web ou no Android.
     void removerEvento();
+  };
+
+  const excluirDiaProgramado = async (id: number, data: string) => {
+    if (salvandoRef.current || publicandoRef.current || !token) return;
+    salvandoRef.current = true;
+    setSalvandoRascunho(true);
+    try {
+      const resposta = await apiFetch(API_URL + '/gestao-datas/' + id + '/programacao/' + data, {
+        method: 'DELETE',
+        headers: { Authorization: 'Bearer ' + token },
+      });
+      const dados = await resposta.json();
+      if (!resposta.ok || !dados.evento?.id) throw new Error(dados.erro || 'Não foi possível excluir este dia.');
+      revisaoLocalRef.current += 1;
+      setEventosPlanejados(atuais => ordenarEventos(atuais.map(ev => ev.id === id ? dados.evento : ev)));
+      setModalOpcoesVisivel(false);
+      setEventoAtivo(null);
+      setMensagemOperacao('Dia excluído. Os demais horários foram mantidos.');
+    } catch (erro) {
+      setModalOpcoesVisivel(false);
+      mostrarAviso('Erro', erro instanceof Error ? erro.message : 'Não foi possível excluir este dia.');
+    } finally {
+      salvandoRef.current = false;
+      setSalvandoRascunho(false);
+    }
   };
 
   // =====================================================
@@ -836,6 +910,7 @@ export default function TelaGestaoDatas() {
 
           <TouchableOpacity
             style={styles.sideAddButton}
+            accessibilityRole="button" accessibilityLabel="Adicionar atividade ao dia selecionado"
             onPress={() => abrirCriacaoParaDia(dataSelecionada)}
           >
             <Ionicons name="add" size={22} color="#fff" />
@@ -890,7 +965,7 @@ export default function TelaGestaoDatas() {
           ) : (
             eventosDia.map((ev) => (
               <TouchableOpacity
-                key={ev.id}
+                key={ev.id + "-" + ev.horario}
                 style={[
                   styles.sideEventCard,
                   obterEstiloCardMarcador(ev.marcador),
@@ -997,7 +1072,7 @@ export default function TelaGestaoDatas() {
                 >
                   {eventosDia.map((ev) => (
                     <TouchableOpacity
-                      key={ev.id}
+                      key={ev.id + "-" + ev.horario}
                       style={[
                         styles.eventCardItem,
                         obterEstiloCardMarcador(ev.marcador),
@@ -1086,10 +1161,10 @@ export default function TelaGestaoDatas() {
                 </View>
 
                 {dias.map((data) => {
-                  const eventos = obterEventosDoDia(data).map((ev: any) => {
+                  const eventos = obterEventosDoDia(data, true).map((ev: any) => {
                     const [hora, minuto] = String(ev.horario || '00:00').split(':').map(Number);
                     const inicio = Math.max(0, Math.min(1439, (hora || 0) * 60 + (minuto || 0)));
-                    const duracao = Math.max(15, Number(ev.duracao_minutos) || 60);
+                    const duracao = Number(ev.duracao_minutos) || 60;
                     return { ev, inicio, fim: Math.min(1440, inicio + duracao), duracao };
                   }).sort((a, b) => a.inicio - b.inicio || b.fim - a.fim);
 
@@ -1142,14 +1217,17 @@ export default function TelaGestaoDatas() {
                         );
                       })}
 
-                      {posicionados.map((item) => {
+                      {posicionados.map((item, indice) => {
                         const cor = obterCorFundoEvento(item.ev.marcador);
                         const larguraFaixa = 100 / item.totalFaixas;
-                        const altura = Math.max(22, (item.fim - item.inicio) * alturaMinuto);
+                        const altura = (item.fim - item.inicio) * alturaMinuto;
                         const eventoCompactoWeb = Platform.OS === 'web' && altura < 37;
                         return (
                           <TouchableOpacity
-                            key={`${data}-${item.ev.id}`}
+                            key={data + '-' + item.ev.id + '-' + item.inicio + '-' + indice}
+                            accessibilityRole="button"
+                            accessibilityLabel={item.ev.titulo + ', ' + rotuloDiaProgramado(data) + ', ' +
+                              item.ev.horario + ' a ' + calcularHorarioFinal(item.ev.horario, item.duracao, true)}
                             style={[
                               styles.detailedEventBlock,
                               eventoCompactoWeb && styles.detailedEventBlockCompact,
@@ -1190,6 +1268,29 @@ export default function TelaGestaoDatas() {
   // =====================================================
   // INTERFACE PRINCIPAL
   // =====================================================
+
+  const sobreposicaoFormulario = (
+    <>
+      {modalCalendarioVisivel && dataInicio && (
+        <CalendarioProgramacao embutido data={campoData === 'inicio' ? dataInicio : dataFim ?? dataInicio}
+          minima={campoData === 'fim' ? dataInicio : undefined}
+          titulo={campoData === 'inicio' ? 'Selecione a data de início' : 'Selecione a data de término'}
+          fechar={() => setModalCalendarioVisivel(false)} selecionar={selecionarDiaCalendario} />
+      )}
+      {revisaoConflitos && dataInicio && (
+        <ConflitosProgramacao key={revisaoConflitos.confirmacao}
+          proposta={{ titulo, congregacao: nomeCongregacaoSelecionada, data_inicio: dataInicio,
+            data_fim: dataFim ?? dataInicio, programacao, marcador: marcadorSelecionado as ConflitoProgramacao['marcador'] }}
+          conflitos={revisaoConflitos.conflitos} editando={rascunhoEditandoId !== null}
+          erro={erroConflitos} salvando={salvandoRascunho}
+          cancelar={() => { setRevisaoConflitos(null); setErroConflitos(''); }}
+          confirmar={(marcador, anteriores) => {
+            setErroConflitos('');
+            void salvarEventoRascunho({ chave: revisaoConflitos.confirmacao, marcador, anteriores });
+          }} />
+      )}
+    </>
+  );
 
   return (
     <View style={styles.container}>
@@ -1434,7 +1535,12 @@ export default function TelaGestaoDatas() {
         visible={modalCriarVisivel}
         animationType="slide"
         transparent
-        onRequestClose={() => { if (!salvandoRascunho) setModalCriarVisivel(false); }}
+        onRequestClose={() => {
+          if (salvandoRascunho) return;
+          if (revisaoConflitos) setRevisaoConflitos(null);
+          else if (modalCalendarioVisivel) setModalCalendarioVisivel(false);
+          else setModalCriarVisivel(false);
+        }}
       >
         <View style={styles.modalOverlay}>
           <View
@@ -1447,7 +1553,7 @@ export default function TelaGestaoDatas() {
               {rascunhoEditandoId !== null ? 'Editar atividade' : 'Novo Evento no Planejamento'}
             </Text>
 
-            <ScrollView showsVerticalScrollIndicator={false}>
+            <ScrollView style={{ flexShrink: 1 }} keyboardShouldPersistTaps="handled">
               <Text style={styles.label}>Título do Evento *</Text>
 
               <TextInput
@@ -1457,6 +1563,8 @@ export default function TelaGestaoDatas() {
                 value={titulo}
                 onChangeText={setTitulo}
               />
+
+              {camposProgramacao}
 
               <Text style={styles.label}>Congregação *</Text>
 
@@ -1478,59 +1586,6 @@ export default function TelaGestaoDatas() {
                   color="#666"
                 />
               </TouchableOpacity>
-
-              <Text style={styles.label}>
-                Período (Data Início / Fim) *
-              </Text>
-
-              <TouchableOpacity
-                style={styles.selectorButton}
-                onPress={() => setModalCalendarioVisivel(true)}
-              >
-                <Ionicons
-                  name="calendar-outline"
-                  size={20}
-                  color="#2A4B4C"
-                />
-                <Text style={styles.selectorText}>
-                  {dataInicio
-                    ? `${dataInicio.split('-').reverse().join('/')} ${dataFim && dataFim !== dataInicio
-                      ? `até ${dataFim.split('-').reverse().join('/')}`
-                      : ''
-                    }`
-                    : 'Selecionar período'}
-                </Text>
-              </TouchableOpacity>
-
-              <View style={styles.quickCreateTimeRow}>
-                <View style={styles.quickCreateTimeField}>
-                  <Text style={styles.label}>Horário de início *</Text>
-                  <TextInput
-                    style={styles.input}
-                    accessibilityLabel="Horário de início"
-                    placeholder="18:30"
-                    placeholderTextColor="#999"
-                    maxLength={5}
-                    value={horario}
-                    onChangeText={setHorario}
-                  />
-                </View>
-                <View style={styles.quickCreateTimeField}>
-                  <Text style={styles.label}>Horário de término *</Text>
-                  <TextInput
-                    style={styles.input}
-                    accessibilityLabel="Horário de término"
-                    placeholder="20:30"
-                    placeholderTextColor="#999"
-                    maxLength={5}
-                    value={horarioFim}
-                    onChangeText={setHorarioFim}
-                  />
-                </View>
-              </View>
-              {terminoDiaSeguinte && (
-                <Text style={styles.observacaoInternaHint}>Término no dia seguinte.</Text>
-              )}
 
               <Text style={styles.label}>
                 Marcador / Status Inicial
@@ -1588,6 +1643,7 @@ export default function TelaGestaoDatas() {
                 </View>
               )}
 
+            </ScrollView>
               <View style={styles.modalActionsRow}>
                 <TouchableOpacity
                   style={styles.cancelBtnModal}
@@ -1607,8 +1663,9 @@ export default function TelaGestaoDatas() {
                   </Text>
                 </TouchableOpacity>
               </View>
-            </ScrollView>
+
           </View>
+          {sobreposicaoFormulario}
         </View>
       </Modal>
 
@@ -1620,7 +1677,13 @@ export default function TelaGestaoDatas() {
         transparent
         animationType="fade"
         statusBarTranslucent
-        onRequestClose={() => listaCongregacoesAberta ? setListaCongregacoesAberta(false) : fecharCriacaoRapida()}
+        onRequestClose={() => {
+          if (salvandoRascunho) return;
+          if (revisaoConflitos) setRevisaoConflitos(null);
+          else if (modalCalendarioVisivel) setModalCalendarioVisivel(false);
+          else if (listaCongregacoesAberta) setListaCongregacoesAberta(false);
+          else fecharCriacaoRapida();
+        }}
       >
         <View style={styles.quickCreateOverlay}>
           <TouchableOpacity
@@ -1650,7 +1713,7 @@ export default function TelaGestaoDatas() {
               </TouchableOpacity>
             </View>
 
-            <ScrollView style={{ flexShrink: 1 }} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={listaCongregacoesAberta || mostrarObservacoes} nestedScrollEnabled>
+            <ScrollView style={{ flexShrink: 1 }} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={programacao.length > 1 || listaCongregacoesAberta || mostrarObservacoes} nestedScrollEnabled>
               <Text style={styles.quickCreateLabel}>Título</Text>
               <TextInput
                 style={styles.quickCreateInput}
@@ -1661,37 +1724,7 @@ export default function TelaGestaoDatas() {
                 autoFocus={Platform.OS === 'web'}
               />
 
-              <View style={styles.quickCreateMetaRow}>
-                <Ionicons name="calendar-outline" size={16} color="#2A4B4C" />
-                <Text style={styles.quickCreateMetaText}>
-                  {dataInicio ? dataInicio.split('-').reverse().join('/') : 'Data não selecionada'}
-                </Text>
-              </View>
-
-              <View style={styles.quickCreateTimeRow}>
-                <View style={styles.quickCreateTimeField}>
-                  <Text style={styles.quickCreateLabel}>Início</Text>
-                  <TextInput
-                    style={styles.quickCreateInput}
-                    value={horario}
-                    onChangeText={setHorario}
-                    placeholder="17:00"
-                    maxLength={5}
-                    keyboardType="numbers-and-punctuation"
-                  />
-                </View>
-                <View style={styles.quickCreateTimeField}>
-                  <Text style={styles.quickCreateLabel}>Término</Text>
-                  <TextInput
-                    style={styles.quickCreateInput}
-                    value={horarioFim}
-                    onChangeText={setHorarioFim}
-                    placeholder="18:00"
-                    maxLength={5}
-                    keyboardType="numbers-and-punctuation"
-                  />
-                </View>
-              </View>
+              {camposProgramacao}
 
               <Text style={styles.quickCreateLabel}>Congregação</Text>
               <TouchableOpacity
@@ -1778,6 +1811,7 @@ export default function TelaGestaoDatas() {
                 </View>
               )}
 
+            </ScrollView>
               <View style={styles.quickCreateActions}>
                 <TouchableOpacity style={styles.quickCreateCancel} onPress={fecharCriacaoRapida}>
                   <Text style={styles.quickCreateCancelText}>Cancelar</Text>
@@ -1785,15 +1819,16 @@ export default function TelaGestaoDatas() {
                 <TouchableOpacity
                   style={[styles.quickCreateSave, salvandoRascunho && { opacity: 0.6 }]}
                   disabled={salvandoRascunho}
-                  onPress={() => void salvarEventoRascunho(true)}
+                  onPress={() => void salvarEventoRascunho()}
                 >
                   <Text style={styles.quickCreateSaveText}>
                     {salvandoRascunho ? 'Salvando...' : 'Salvar'}
                   </Text>
                 </TouchableOpacity>
               </View>
-            </ScrollView>
+
           </View>
+          {sobreposicaoFormulario}
         </View>
       </Modal>
 
@@ -1814,6 +1849,15 @@ export default function TelaGestaoDatas() {
               {eventoAtivo?.titulo}
             </Text>
 
+            {eventoAtivo?.programacao?.length ? (
+              <ScrollView style={{ maxHeight: 160 }} nestedScrollEnabled>
+                {(eventoAtivo.programacao as DiaProgramado[]).map(dia => (
+                  <Text key={dia.data} style={styles.eventoAtivoDetalhe}>
+                    {rotuloDiaProgramado(dia.data)} · {dia.inicio} – {dia.termino}{dia.termina_no_dia_seguinte ? ' (dia seguinte)' : ''}
+                  </Text>
+                ))}
+              </ScrollView>
+            ) : (
             <Text style={styles.eventoAtivoDetalhe}>
               {eventoAtivo?.data_inicio
                 ? normalizarData(eventoAtivo.data_inicio)
@@ -1826,6 +1870,8 @@ export default function TelaGestaoDatas() {
               {' – '}
               {calcularHorarioFinal(String(eventoAtivo?.horario || '').slice(0, 5), Number(eventoAtivo?.duracao_minutos ?? 60), true)}
             </Text>
+
+            )}
 
             {!!eventoAtivo?.legenda?.trim() && (
               <View style={styles.observacaoInternaBox}>
@@ -1878,15 +1924,28 @@ export default function TelaGestaoDatas() {
               </Text>
             </TouchableOpacity>
 
+            {eventoAtivo?.programacao?.length > 1 && eventoAtivo.dataProgramada && (
+              <TouchableOpacity
+                accessibilityRole="button"
+                style={[styles.optionBtn, { backgroundColor: '#F0F0F0', marginTop: 15 }]}
+                disabled={salvandoRascunho}
+                onPress={() => void excluirDiaProgramado(eventoAtivo.id, eventoAtivo.dataProgramada)}
+              >
+                <Text style={{ color: '#B83E43', fontWeight: 'bold' }}>
+                  {salvandoRascunho ? 'Excluindo…' : 'Excluir só o dia ' + eventoAtivo.dataProgramada.split('-').reverse().join('/')}
+                </Text>
+              </TouchableOpacity>
+            )}
             <TouchableOpacity
               style={[
                 styles.optionBtn,
                 { backgroundColor: '#F0F0F0', marginTop: 15 },
               ]}
+              disabled={salvandoRascunho}
               onPress={() => excluirRascunho(eventoAtivo.id)}
             >
               <Text style={{ color: '#E63946', fontWeight: 'bold' }}>
-                🗑️ Remover do Planejamento
+                {eventoAtivo?.programacao?.length > 1 ? 'Excluir atividade inteira' : '🗑️ Remover do Planejamento'}
               </Text>
             </TouchableOpacity>
 
@@ -1947,88 +2006,6 @@ export default function TelaGestaoDatas() {
       {/* MODAL DE CALENDÁRIO PARA SELEÇÃO DO PERÍODO */}
       {/* ================================================= */}
 
-      <Modal
-        visible={modalCalendarioVisivel}
-        animationType="slide"
-        transparent
-      >
-        <View style={styles.modalOverlay}>
-          <View style={styles.calendarContainer}>
-            <Text style={styles.modalTitle}>
-              Selecione o Dia ou Período
-            </Text>
-
-            <Text style={styles.hintCalendar}>
-              1º clique: início | 2º clique: término
-            </Text>
-
-            <View style={styles.weekDaysContainer}>
-              {['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'].map(
-                (dia, index) => (
-                  <Text key={index} style={styles.weekDayText}>
-                    {dia}
-                  </Text>
-                )
-              )}
-            </View>
-
-            <View style={styles.daysGrid}>
-              {gerarDiasDoMes(mesAtual, anoAtual).map(
-                (diaStr, index) => {
-                  if (!diaStr) {
-                    return (
-                      <View
-                        key={`empty-${index}`}
-                        style={styles.dayBoxEmpty}
-                      />
-                    );
-                  }
-
-                  const isInicio = diaStr === dataInicio;
-                  const isFim = diaStr === dataFim;
-
-                  const isInRange =
-                    !!dataInicio &&
-                    !!dataFim &&
-                    diaStr > dataInicio &&
-                    diaStr < dataFim;
-
-                  return (
-                    <TouchableOpacity
-                      key={diaStr}
-                      style={[
-                        styles.dayBox,
-                        (isInicio || isFim) && styles.dayBoxSelected,
-                        isInRange && styles.dayBoxInRange,
-                      ]}
-                      onPress={() => selecionarDiaCalendario(diaStr)}
-                    >
-                      <Text
-                        style={[
-                          styles.dayText,
-                          (isInicio || isFim) &&
-                          styles.dayTextSelected,
-                        ]}
-                      >
-                        {parseInt(diaStr.split('-')[2], 10)}
-                      </Text>
-                    </TouchableOpacity>
-                  );
-                }
-              )}
-            </View>
-
-            <TouchableOpacity
-              style={styles.confirmButtonModal}
-              onPress={confirmarDatas}
-            >
-              <Text style={styles.confirmButtonText}>
-                Confirmar Período
-              </Text>
-            </TouchableOpacity>
-          </View>
-        </View>
-      </Modal>
 
     </View>
   );
