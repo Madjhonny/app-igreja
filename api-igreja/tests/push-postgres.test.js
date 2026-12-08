@@ -55,7 +55,12 @@ test('HTTP + PostgreSQL real: login, escopo, concorrência e revogação de sess
   let child;
   let mailDir;
   try {
-    for (const filename of ['001_initial_schema.sql', '003_password_recovery.sql']) {
+    for (const filename of [
+      '001_initial_schema.sql', '003_password_recovery.sql',
+      '20261119_profile_cloudinary_assets.sql', '20261119_mural_cloudinary_assets.sql',
+      '20261120_push_notifications.sql', '20261124_mural_interesses.sql',
+      '20261207_programacao_diaria.sql', '20261208_marcador_evento_publicado.sql', '20261209_exclusao_conta.sql',
+    ]) {
       await pool.query(await readFile(path.join(__dirname, '../migrations', filename), 'utf8'));
     }
     const { rows: congregations } = await pool.query("INSERT INTO congregacoes (nome) VALUES ('HTTP A'), ('HTTP B') RETURNING id");
@@ -458,6 +463,90 @@ test('HTTP + PostgreSQL real: login, escopo, concorrência e revogação de sess
       const failedLogin = () => request('/login', { method: 'POST', body: { email: 'notregistered@example.test', senha }, forwardedFor: '192.0.2.100' });
       for (let i = 0; i < 10; i++) assert.equal((await failedLogin()).status, 400);
       assert.equal((await failedLogin()).status, 429);
+    });
+
+    await t.test('programação diária: concorrência, confirmação atualizada e publicação única', async () => {
+      const programacao = [
+        { data: '2031-12-31', inicio: '23:00', termino: '01:00', termina_no_dia_seguinte: true },
+        { data: '2032-01-01', inicio: '09:00', termino: '12:00', termina_no_dia_seguinte: false },
+      ];
+      const atividade = { titulo: 'Encontro em dois dias', data_inicio: '2031-12-31', data_fim: '2032-01-01', congregacao_id: a, programacao };
+      const criar = body => request('/gestao-datas', { token: master, method: 'POST', body });
+      const concorrentes = await Promise.all([criar(atividade), criar(atividade)]);
+      assert.deepEqual(concorrentes.map(r => r.status).sort(), [201, 409]);
+      const id = concorrentes.find(r => r.status === 201).data.evento.id;
+      const aviso = concorrentes.find(r => r.status === 409).data;
+      const outro = (await pool.query(`INSERT INTO eventos
+        (titulo,data_inicio,data_fim,horario,congregacao_id,criado_por_usuario_id)
+        VALUES ('Outra congregação','2032-01-01','2032-01-01','10:00',$1,$2) RETURNING id`, [b, masterId])).rows[0];
+      const atualizado = await criar({ ...atividade, confirmacao_conflitos: aviso.confirmacao });
+      assert.equal(atualizado.status, 409);
+      assert.equal(atualizado.data.conflitos.length, 2);
+      await pool.query(`CREATE FUNCTION falha_teste_marcador() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN RAISE EXCEPTION 'Falha de teste ao alterar marcador'; END;
+      $$;
+      CREATE TRIGGER falha_teste_marcador BEFORE UPDATE OF marcador ON eventos
+        FOR EACH ROW EXECUTE FUNCTION falha_teste_marcador();`);
+      try {
+        const falha = await criar({ ...atividade, confirmacao_conflitos: atualizado.data.confirmacao,
+          marcadores_conflitos: { ['evento:' + outro.id]: 'REVISAR' } });
+        assert.equal(falha.status, 500);
+        assert.equal((await pool.query('SELECT count(*)::int AS total FROM gestao_datas_rascunho WHERE titulo=$1', [atividade.titulo])).rows[0].total, 1);
+      } finally {
+        await pool.query('DROP TRIGGER falha_teste_marcador ON eventos; DROP FUNCTION falha_teste_marcador()');
+      }
+      const confirmado = await criar({ ...atividade, marcador: 'NORMAL', confirmacao_conflitos: atualizado.data.confirmacao,
+        marcadores_conflitos: { ['evento:' + outro.id]: 'REVISAR' } });
+      assert.equal(confirmado.status, 201);
+      assert.equal(confirmado.data.evento.marcador, 'NORMAL');
+      assert.equal((await pool.query('SELECT marcador FROM eventos WHERE id=$1', [outro.id])).rows[0].marcador, 'REVISAR');
+      assert.equal((await request('/gestao-datas/' + id, { token: master, method: 'DELETE' })).status, 200);
+      const publicado = await request('/gestao-datas/publicar', { token: master, method: 'POST', body: {} });
+      assert.equal(publicado.status, 200);
+      const agenda = await request('/publico/eventos?mes=1&ano=2032');
+      assert.deepEqual(agenda.data.filter(item => item.titulo === atividade.titulo).map(item => item.programacao), [programacao]);
+    });
+
+    await t.test('exclusão própria valida senha, transfere dados institucionais e revoga sessões', async () => {
+      const excluido = await addUser('exclusao', 'MASTER', 'APROVADO', '10000009901');
+      const pendente = await addUser('exclusaopendente', 'MEMBRO', 'PENDENTE', '10000009902');
+      const auth = id => jwt.sign({ id, token_version: 0 }, 'isolated-http-test-only', { expiresIn: '5m' });
+      const tokenExclusao = auth(excluido);
+      const segundoToken = jwt.sign({ id: excluido, token_version: 0, dispositivo: 2 }, 'isolated-http-test-only', { expiresIn: '5m' });
+      const rascunho = (await pool.query(`INSERT INTO gestao_datas_rascunho
+        (master_id,titulo,data_inicio,data_fim,horario,congregacao_id)
+        VALUES ($1,'Transferir','2032-02-01','2032-02-01','10:00',$2) RETURNING id`, [excluido, a])).rows[0].id;
+      const post = (await pool.query(`INSERT INTO mural_eventos
+        (usuario_id,congregacao_id,titulo,tipo_midia,midia,data_inicio,data_fim)
+        VALUES ($1,$2,'Institucional de teste','imagem','https://example.test/image.png',CURRENT_DATE,CURRENT_DATE) RETURNING id`,
+      [excluido, a])).rows[0].id;
+      const comentario = (await pool.query(`INSERT INTO mural_comentarios (post_id,usuario_id,texto)
+        VALUES ($1,$2,'Texto pessoal') RETURNING id`, [post, excluido])).rows[0].id;
+      await pool.query(`INSERT INTO mural_comentarios (post_id,usuario_id,texto,parent_id)
+        VALUES ($1,$2,'Resposta de terceiro',$3)`, [post, masterId, comentario]);
+      const excluir = (token, body) => request('/conta', { token, method: 'DELETE', body });
+      assert.equal((await excluir(undefined, { senha_atual: senha })).status, 401);
+      assert.equal((await excluir(tokenExclusao, { senha_atual: 'incorreta' })).status, 400);
+      assert.equal((await excluir(tokenExclusao, { senha_atual: senha })).status, 409);
+      assert.equal((await excluir(tokenExclusao, { senha_atual: senha, master_destino_id: masterId, usuario_id: masterId })).status, 200);
+      assert.equal((await request('/sessao', { token: segundoToken })).status, 401);
+      assert.equal((await pool.query('SELECT master_id FROM gestao_datas_rascunho WHERE id=$1', [rascunho])).rows[0].master_id, masterId);
+      assert.equal((await pool.query('SELECT usuario_id FROM mural_eventos WHERE id=$1', [post])).rows[0].usuario_id, null);
+      const comentarios = (await pool.query('SELECT texto FROM mural_comentarios WHERE post_id=$1 ORDER BY id', [post])).rows;
+      assert.deepEqual(comentarios.map(c => c.texto), ['[Comentário removido]', 'Resposta de terceiro']);
+      assert.equal((await excluir(auth(pendente), { senha_atual: senha })).status, 200);
+      assert.equal((await request('/sessao', { token: master })).status, 200);
+    });
+
+    await t.test('exclusões simultâneas preservam o último MASTER aprovado', async () => {
+      const excluir = (id, destino) => request('/conta', {
+        token: jwt.sign({ id, token_version: 0 }, 'isolated-http-test-only', { expiresIn: '5m' }),
+        method: 'DELETE', body: { senha_atual: senha, master_destino_id: destino },
+      });
+      const resultados = await Promise.all([excluir(masterId, otherMasterId), excluir(otherMasterId, masterId)]);
+      assert.deepEqual(resultados.map(r => r.status).sort(), [200, 409]);
+      const masters = await pool.query("SELECT count(*)::int AS total FROM usuarios WHERE nivel_acesso='MASTER' AND status_conta='APROVADO'");
+      assert.equal(masters.rows[0].total, 1);
     });
   } finally {
     if (child && child.exitCode === null && child.signalCode === null) {

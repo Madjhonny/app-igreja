@@ -6,6 +6,7 @@ const jwt = require('jsonwebtoken');
 const crypto = require('node:crypto');
 const { rateLimit } = require('express-rate-limit');
 const { requestMonitoring, healthHandler, clientTelemetryHandler } = require('./services/monitoring');
+const { validarProgramacao, limitesDaProgramacao, periodosOcupados, sobreposicoes, colunaProgramacao, gravarProgramacao } = require('./services/programacao-diaria');
 require('dotenv').config();
 
 
@@ -79,6 +80,12 @@ const alterarSenhaLimiter = rateLimit({
   limit: 8, standardHeaders: 'draft-8', legacyHeaders: false,
   message: { erro: 'Muitas tentativas de alteração. Aguarde alguns minutos.' },
 });
+const excluirContaLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 5, standardHeaders: 'draft-8', legacyHeaders: false,
+  keyGenerator: req => String(req.usuario.id),
+  message: { erro: 'Muitas tentativas. Aguarde alguns minutos.' },
+});
 const RESPOSTA_RECUPERACAO = 'Se o e-mail estiver cadastrado e apto a acessar o aplicativo, enviaremos um código de recuperação.';
 
 async function enviarCodigoRecuperacao(email, codigo) {
@@ -142,6 +149,8 @@ const validarEvento = ({ titulo, data_inicio, data_fim, horario }) => {
 // Namespace para serializar alterações na agenda por congregação.
 // A publicação e as alterações diretas compartilham este lock transacional.
 const AGENDA_LOCK_NAMESPACE = 414441;
+const bloquearPlanejamento = client =>
+  client.query('SELECT pg_advisory_xact_lock($1, $2)', [AGENDA_LOCK_NAMESPACE, 0]);
 
 const bloquearAgendaDaCongregacao = async (client, ids) => {
   const ordenados = [...new Set(ids.map(Number))].sort((a, b) => a - b);
@@ -155,12 +164,18 @@ const minutosDoHorario = (horario) => {
   return horas * 60 + minutos;
 };
 
-const eventosSobrepostos = (primeiro, segundo) =>
-  Number(primeiro.congregacao_id) === Number(segundo.congregacao_id) &&
+const eventosSobrepostos = (primeiro, segundo) => {
+  if (Number(primeiro.congregacao_id) !== Number(segundo.congregacao_id)) return false;
+  if (primeiro.programacao?.length || segundo.programacao?.length) {
+    return sobreposicoes(primeiro, segundo).length > 0;
+  }
+  return (
   String(primeiro.data_inicio).slice(0, 10) <= String(segundo.data_fim).slice(0, 10) &&
   String(primeiro.data_fim).slice(0, 10) >= String(segundo.data_inicio).slice(0, 10) &&
   minutosDoHorario(primeiro.horario) < minutosDoHorario(segundo.horario) + Number(segundo.duracao_minutos || 60) &&
-  minutosDoHorario(segundo.horario) < minutosDoHorario(primeiro.horario) + Number(primeiro.duracao_minutos || 60);
+  minutosDoHorario(segundo.horario) < minutosDoHorario(primeiro.horario) + Number(primeiro.duracao_minutos || 60)
+  );
+};
 
 // Consulta compartilhada por criação e edição direta de eventos.
 // Intervalos são semiabertos: terminar às 20h não conflita com começar às 20h.
@@ -168,18 +183,14 @@ const consultarConflitosPublicados = async (client, evento, ignorarId = null) =>
   const resultado = await client.query(`
     SELECT id, titulo, data_inicio::text AS data_inicio, data_fim::text AS data_fim,
            horario::text AS horario, COALESCE(duracao_minutos, 60) AS duracao_minutos,
-           congregacao_id
+           congregacao_id, ${colunaProgramacao('evento', 'eventos.id')}
     FROM eventos
     WHERE congregacao_id = $1
-      AND data_inicio <= $3::date AND data_fim >= $2::date
-      AND ($6::integer IS NULL OR id <> $6)
-      AND EXTRACT(EPOCH FROM horario::time) < EXTRACT(EPOCH FROM $4::time) + $5 * 60
-      AND EXTRACT(EPOCH FROM horario::time) + COALESCE(duracao_minutos, 60) * 60 > EXTRACT(EPOCH FROM $4::time)
+      AND data_inicio <= $3::date + 1 AND data_fim >= $2::date - 1
+      AND ($4::integer IS NULL OR id <> $4)
     ORDER BY data_inicio, horario, id
-    LIMIT 8;
-  `, [evento.congregacao_id, evento.data_inicio, evento.data_fim,
-      evento.horario, Number(evento.duracao_minutos || 60), ignorarId]);
-  return resultado.rows;
+  `, [evento.congregacao_id, evento.data_inicio, evento.data_fim, ignorarId]);
+  return resultado.rows.filter(candidato => sobreposicoes(evento, candidato).length > 0).slice(0, 8);
 };
 
 const respostaConflitoDireto = (conflitos) => ({
@@ -239,6 +250,17 @@ const profileMedia = process.env.CLOUDINARY_PROFILE_ENABLED === 'true' ? (() => 
 const fotoParaCliente = (foto, owner, viewer) => profileMedia ? profileMedia.links.issue(foto, owner, viewer) : foto;
 const perfilParaCliente = (row, viewer) => profileMedia && row ? { ...row, foto_perfil: fotoParaCliente(row.foto_perfil, row.id, viewer) } : row;
 const autorParaCliente = (row, viewer) => profileMedia && row ? { ...row, autor_foto: fotoParaCliente(row.autor_foto, row.usuario_id, viewer) } : row;
+
+async function limparMidiaOrfa() {
+  const [fotos, imagens] = await Promise.allSettled([profileMedia?.listPending(), muralMedia?.listPending()]);
+  const limpezas = [];
+  if (fotos.status === 'fulfilled') for (const id of fotos.value ?? []) limpezas.push(profileMedia.cleanup(id));
+  if (imagens.status === 'fulfilled') for (const id of imagens.value ?? []) limpezas.push(muralMedia.cleanupOne(id));
+  const resultados = await Promise.allSettled(limpezas);
+  if ([fotos, imagens, ...resultados].some(r => r.status === 'rejected')) {
+    console.warn('Mídia órfã pendente de nova tentativa.');
+  }
+}
 const erroFotoPerfil = (error, res) => {
   if (error?.name === 'MediaInputError') { res.status(400).json({ erro: 'Foto de perfil inválida. Atualize a sessão ou escolha outra imagem.' }); return true; }
   if (error?.name === 'MediaStorageError') { res.status(502).json({ erro: 'Não foi possível carregar ou armazenar a foto.' }); return true; }
@@ -458,6 +480,99 @@ app.get('/sessao', verificarToken, async (req, res) => {
   }
 });
 
+app.get('/conta/exclusao', verificarToken, async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  try {
+    const { id, nivel_acesso, status_conta } = req.usuario;
+    const rascunhos = await pool.query(
+      'SELECT count(*)::integer AS quantidade FROM gestao_datas_rascunho WHERE master_id = $1 AND NOT publicado', [id]);
+    const quantidade = rascunhos.rows[0].quantidade;
+    const masters = quantidade || (nivel_acesso === 'MASTER' && status_conta === 'APROVADO')
+      ? await pool.query(`SELECT id, nome_exibicao FROM usuarios
+          WHERE nivel_acesso = 'MASTER' AND status_conta = 'APROVADO' AND id <> $1 ORDER BY nome_exibicao, id`, [id])
+      : { rows: [] };
+    return res.json({
+      rascunhos: quantidade,
+      ultimo_master: nivel_acesso === 'MASTER' && status_conta === 'APROVADO' && masters.rows.length === 0,
+      responsaveis: quantidade ? masters.rows : [],
+    });
+  } catch {
+    return res.status(500).json({ erro: 'Não foi possível consultar os dados para exclusão.' });
+  }
+});
+
+app.delete('/conta', verificarToken, excluirContaLimiter, async (req, res) => {
+  const { senha_atual: senha, master_destino_id: destino } = req.body ?? {};
+  const id = req.usuario.id;
+  if (typeof senha !== 'string' || !senha || senha.length > 128 ||
+      (destino != null && (!idValido(destino) || Number(destino) === id))) {
+    return res.status(400).json({ erro: 'Informe a senha atual e um responsável válido, quando necessário.' });
+  }
+  let client;
+  let concluido = false;
+  try {
+    client = await pool.connect();
+    await client.query('BEGIN');
+    await bloquearPlanejamento(client);
+    await client.query('SELECT pg_advisory_xact_lock($1, $2)', [414442, 0]);
+    const conta = (await client.query(`SELECT senha_hash, token_version, nivel_acesso, status_conta
+      FROM usuarios WHERE id = $1 FOR UPDATE`, [id])).rows[0];
+    if (!conta || Number(conta.token_version) !== Number(req.usuario.token_version) ||
+        !['APROVADO', 'PENDENTE'].includes(conta.status_conta)) {
+      return res.status(401).json({ erro: 'Sessão inválida. Entre novamente.' });
+    }
+    if (!await bcrypt.compare(senha, conta.senha_hash)) {
+      return res.status(400).json({ erro: 'A senha atual está incorreta.' });
+    }
+    if (conta.nivel_acesso === 'MASTER' && conta.status_conta === 'APROVADO') {
+      const outro = await client.query(`SELECT id FROM usuarios
+        WHERE id <> $1 AND nivel_acesso = 'MASTER' AND status_conta = 'APROVADO' LIMIT 1`, [id]);
+      if (!outro.rowCount) return res.status(409).json({ erro: 'Transfira a administração para outro MASTER aprovado antes de excluir a conta.' });
+    }
+    const rascunhos = await client.query('SELECT id FROM gestao_datas_rascunho WHERE master_id = $1 AND NOT publicado FOR UPDATE', [id]);
+    if (rascunhos.rowCount) {
+      const responsavel = await client.query(`SELECT id FROM usuarios
+        WHERE id = $1 AND nivel_acesso = 'MASTER' AND status_conta = 'APROVADO' FOR SHARE`, [destino ?? null]);
+      if (!responsavel.rowCount) return res.status(409).json({
+        codigo: 'TRANSFERENCIA_NECESSARIA', erro: 'Selecione um MASTER aprovado para receber os rascunhos.',
+      });
+      await client.query('UPDATE gestao_datas_rascunho SET master_id = $2 WHERE master_id = $1 AND NOT publicado', [id, destino]);
+    }
+    await client.query('UPDATE gestao_datas_rascunho SET master_id = NULL WHERE master_id = $1 AND publicado', [id]);
+    await client.query('UPDATE eventos SET criado_por_usuario_id = NULL WHERE criado_por_usuario_id = $1', [id]);
+    const postsPessoais = await client.query('DELETE FROM mural_eventos WHERE usuario_id = $1 AND natureza_pessoal RETURNING id', [id]);
+    await client.query('UPDATE mural_eventos SET usuario_id = NULL WHERE usuario_id = $1', [id]);
+    await client.query(`DELETE FROM mural_comentario_curtidas WHERE comentario_id IN
+      (SELECT id FROM mural_comentarios WHERE usuario_id = $1)`, [id]);
+    await client.query(`WITH RECURSIVE ancestrais(id) AS (
+      SELECT parent_id FROM mural_comentarios WHERE usuario_id IS DISTINCT FROM $1 AND parent_id IS NOT NULL
+      UNION
+      SELECT c.parent_id FROM mural_comentarios c JOIN ancestrais a ON c.id = a.id WHERE c.parent_id IS NOT NULL
+    )
+    UPDATE mural_comentarios SET usuario_id = NULL, texto = '[Comentário removido]'
+      WHERE usuario_id = $1 AND id IN (SELECT id FROM ancestrais)`, [id]);
+    await client.query('DELETE FROM mural_comentarios WHERE usuario_id = $1', [id]);
+    const fotos = await client.query('SELECT public_id FROM profile_cloudinary_assets WHERE user_id = $1', [id]);
+    await client.query('DELETE FROM usuarios WHERE id = $1', [id]);
+    await client.query('COMMIT');
+    concluido = true;
+    if (profileMedia) for (const foto of fotos.rows) {
+      void profileMedia.cleanup(foto.public_id).catch(() => console.warn('Foto pendente de limpeza.'));
+    }
+    if (postsPessoais.rowCount && muralMedia) void limparMidiaOrfa();
+    return res.json({ mensagem: 'Sua conta foi excluída permanentemente' });
+  } catch (erro) {
+    if (erro?.code === 'P4100') return res.status(409).json({ erro: 'Transfira a administração para outro MASTER aprovado antes de excluir a conta.' });
+    console.error('Falha ao excluir conta.');
+    return res.status(500).json({ erro: 'Não foi possível excluir a conta. Tente novamente.' });
+  } finally {
+    if (client && !concluido) {
+      try { await client.query('ROLLBACK'); } catch { console.error('Falha ao reverter exclusão de conta.'); }
+    }
+    client?.release();
+  }
+});
+
 // === SENHAS: solicitação, redefinição e alteração autenticada ===
 
 // Resposta genérica para não revelar se determinado e-mail existe.
@@ -647,11 +762,12 @@ app.get('/publico/eventos', async (req, res) => {
         e.duracao_minutos,
         e.congregacao_id,
         e.legenda,
-        c.nome AS congregacao
+        c.nome AS congregacao,
+        ${colunaProgramacao('evento', 'e.id')}
       FROM eventos e
       JOIN congregacoes c
         ON c.id = e.congregacao_id
-      JOIN usuarios u
+      LEFT JOIN usuarios u
         ON u.id = e.criado_por_usuario_id
     `;
 
@@ -698,10 +814,11 @@ app.get('/eventos', verificarToken, async (req, res) => {
       return res.status(400).json({ erro: 'Mês ou ano inválido.' });
     }
     let query = `
-      SELECT e.*, c.nome as congregacao, u.nome_completo as criado_por
+      SELECT e.*, c.nome as congregacao, COALESCE(u.nome_completo, 'Equipe Agenda ADP') as criado_por,
+             ${colunaProgramacao('evento', 'e.id')}
       FROM eventos e
       JOIN congregacoes c ON e.congregacao_id = c.id
-      JOIN usuarios u ON e.criado_por_usuario_id = u.id
+      LEFT JOIN usuarios u ON e.criado_por_usuario_id = u.id
     `;
     
     const valores = [];
@@ -718,6 +835,19 @@ app.get('/eventos', verificarToken, async (req, res) => {
   } catch (erro) {
     console.error("Erro ao buscar eventos:", erro);
     res.status(500).json({ erro: "Erro interno no servidor" });
+  }
+});
+
+app.get('/eventos/:id', verificarToken, async (req, res) => {
+  const { id } = req.params;
+  if (!idValido(id)) return res.status(400).json({ erro: 'Evento inválido.' });
+  try {
+    const resultado = await pool.query(`SELECT e.id, e.data_inicio::text, e.data_fim::text, ${colunaProgramacao('evento', 'e.id')}
+      FROM eventos e WHERE e.id = $1`, [id]);
+    if (!resultado.rowCount) return res.status(404).json({ erro: 'Evento não encontrado.' });
+    return res.json(resultado.rows[0]);
+  } catch {
+    return res.status(500).json({ erro: 'Não foi possível consultar a programação.' });
   }
 });
 
@@ -752,6 +882,7 @@ app.post('/eventos', verificarToken, somenteGestores, async (req, res) => {
     client = await pool.connect();
     await client.query('BEGIN');
     transacaoAberta = true;
+    await bloquearPlanejamento(client);
     await bloquearAgendaDaCongregacao(client, [congregacaoFinal]);
 
     const conflitos = await consultarConflitosPublicados(client, eventoNovo);
@@ -796,11 +927,22 @@ app.put('/eventos/:id', verificarToken, somenteGestores, async (req, res) => {
   let transacaoAberta = false;
   try {
     const eventoId = req.params.id;
-    const { titulo, data_inicio, data_fim, horario, congregacao_id, legenda } = req.body;
+    const { titulo, data_inicio, data_fim, congregacao_id, legenda } = req.body;
+    let { horario } = req.body;
+    let programacao;
     const { nivel_acesso, congregacao_id: congregacaoAdmin } = req.usuario;
 
     if (!idValido(eventoId)) return res.status(400).json({ erro: 'Evento inválido.' });
-    const erroValidacao = validarEvento(req.body);
+    if (Object.hasOwn(req.body, 'programacao')) {
+      try {
+        programacao = validarProgramacao(data_inicio, data_fim, req.body.programacao, { permitirLacunas: true });
+        horario = programacao[0].inicio;
+      } catch (erro) {
+        if (!(erro instanceof RangeError)) throw erro;
+        return res.status(400).json({ erro: erro.message });
+      }
+    }
+    const erroValidacao = validarEvento({ titulo, data_inicio, data_fim, horario });
     if (erroValidacao) return res.status(400).json({ erro: erroValidacao });
     if (legenda != null && !textoValido(legenda, 0, 2000)) {
       return res.status(400).json({ erro: 'A legenda deve ter no máximo 2000 caracteres.' });
@@ -814,9 +956,11 @@ app.put('/eventos/:id', verificarToken, somenteGestores, async (req, res) => {
     client = await pool.connect();
     await client.query('BEGIN');
     transacaoAberta = true;
+    await bloquearPlanejamento(client);
     await bloquearAgendaDaCongregacao(client, [congregacaoFinal]);
 
-    const eventoRes = await client.query('SELECT * FROM eventos WHERE id = $1 FOR UPDATE', [eventoId]);
+    const eventoRes = await client.query(`SELECT eventos.*, ${colunaProgramacao('evento', 'eventos.id')}
+      FROM eventos WHERE id = $1 FOR UPDATE`, [eventoId]);
     if (eventoRes.rowCount === 0) {
       await client.query('ROLLBACK');
       transacaoAberta = false;
@@ -830,7 +974,14 @@ app.put('/eventos/:id', verificarToken, somenteGestores, async (req, res) => {
       return res.status(403).json({ erro: 'Admin só pode editar eventos da sua própria congregação.' });
     }
 
-    const duracao = Number(req.body.duracao_minutos ?? eventoAtual.duracao_minutos ?? 60);
+    if (eventoAtual.programacao?.length && !programacao) {
+      await client.query('ROLLBACK');
+      transacaoAberta = false;
+      return res.status(409).json({ erro: 'Envie a programação completa para editar este evento.' });
+    }
+    const primeiro = programacao && periodosOcupados({ programacao })[0];
+    const duracao = primeiro ? primeiro.termino - primeiro.inicio
+      : Number(req.body.duracao_minutos ?? eventoAtual.duracao_minutos ?? 60);
     if (!Number.isInteger(duracao) || duracao < 15 || duracao > 1440) {
       await client.query('ROLLBACK');
       transacaoAberta = false;
@@ -839,7 +990,7 @@ app.put('/eventos/:id', verificarToken, somenteGestores, async (req, res) => {
 
     const eventoEditado = {
       titulo: titulo.trim(), data_inicio, data_fim, horario: horario.slice(0, 5),
-      duracao_minutos: duracao, congregacao_id: Number(congregacaoFinal),
+      duracao_minutos: duracao, congregacao_id: Number(congregacaoFinal), programacao,
     };
     const conflitos = await consultarConflitosPublicados(client, eventoEditado, Number(eventoId));
     if (conflitos.length > 0 && !(nivel_acesso === 'MASTER' && req.body.confirmar_conflito === true)) {
@@ -862,9 +1013,13 @@ app.put('/eventos/:id', verificarToken, somenteGestores, async (req, res) => {
       Number(congregacaoFinal), legenda?.trim() || null, duracao, eventoId,
     ]);
 
+    if (programacao) {
+      await client.query('DELETE FROM eventos_programacao WHERE evento_id = $1', [eventoId]);
+      await gravarProgramacao(client, 'evento', eventoId, programacao);
+    }
     await client.query('COMMIT');
     transacaoAberta = false;
-    res.json({ mensagem: 'Evento atualizado com sucesso!', evento: resultado.rows[0] });
+    res.json({ mensagem: 'Evento atualizado com sucesso!', evento: { ...resultado.rows[0], programacao } });
   } catch (erro) {
     if (transacaoAberta && client) {
       try { await client.query('ROLLBACK'); } catch (rollbackErro) {
@@ -963,6 +1118,7 @@ app.put('/usuarios/:id/status', verificarToken, somenteGestores, async (req, res
 
     res.json({ mensagem: "Status atualizado com sucesso!", usuario: resultado.rows[0] });
   } catch (erro) {
+    if (erro?.code === 'P4100') return res.status(409).json({ erro: 'É necessário manter ao menos um MASTER aprovado.' });
     console.error("Erro ao atualizar status:", erro);
     res.status(500).json({ erro: "Erro ao atualizar status do usuário." });
   }
@@ -987,6 +1143,7 @@ app.put('/usuarios/:id/nivel', verificarToken, somenteMaster, async (req, res) =
     
     res.json({ mensagem: "Nível de acesso atualizado com sucesso!", usuario: resultado.rows[0] });
   } catch (erro) {
+    if (erro?.code === 'P4100') return res.status(409).json({ erro: 'É necessário manter ao menos um MASTER aprovado.' });
     console.error("Erro ao atualizar nível:", erro);
     res.status(500).json({ erro: "Erro ao atualizar nível de acesso." });
   }
@@ -1223,11 +1380,11 @@ app.get('/mural', verificarToken, async (req, res) => {
     const query = `
       SELECT m.id, m.usuario_id, m.congregacao_id, m.titulo, m.descricao,
         m.local, m.tipo_midia, m.data_inicio, m.data_fim, ${campoMidia},
-        COALESCE(u.nome_exibicao, u.nome_completo) as autor, u.foto_perfil as autor_foto,
+        COALESCE(u.nome_exibicao, u.nome_completo, 'Equipe Agenda ADP') as autor, u.foto_perfil as autor_foto,
         (SELECT COUNT(*) FROM mural_curtidas mc WHERE mc.post_id = m.id) as total_curtidas,
         EXISTS (SELECT 1 FROM mural_curtidas mc WHERE mc.post_id = m.id AND mc.usuario_id = $1) as curtiu_por_mim
       FROM mural_eventos m
-      JOIN usuarios u ON m.usuario_id = u.id
+      LEFT JOIN usuarios u ON m.usuario_id = u.id
       WHERE m.data_fim >= CURRENT_DATE
       ORDER BY m.data_inicio ASC, m.criado_em DESC, m.id DESC;
     `;
@@ -1484,12 +1641,12 @@ app.get('/mural/:id/comentarios', verificarToken, async (req, res) => {
     const query = `
       SELECT 
         c.*, 
-        COALESCE(u.nome_exibicao, u.nome_completo) as autor, 
+        COALESCE(u.nome_exibicao, u.nome_completo, 'Conta excluída') as autor,
         u.foto_perfil as autor_foto,
         (SELECT COUNT(*) FROM mural_comentario_curtidas mcc WHERE mcc.comentario_id = c.id) as total_curtidas,
         EXISTS (SELECT 1 FROM mural_comentario_curtidas mcc WHERE mcc.comentario_id = c.id AND mcc.usuario_id = $2) as curtiu_por_mim
       FROM mural_comentarios c
-      JOIN usuarios u ON c.usuario_id = u.id
+      LEFT JOIN usuarios u ON c.usuario_id = u.id
       WHERE c.post_id = $1
       ORDER BY c.criado_em ASC;
     `;
@@ -1623,11 +1780,119 @@ app.get('/usuarios/:id/perfil-publico', verificarToken, async (req, res) => {
 // === ROTAS DE GESTÃO DE DATAS (EXCLUSIVO MASTER) ========
 // ========================================================
 
+async function salvarRascunhoComProgramacao(req, res, id = null) {
+  const { titulo, data_inicio, data_fim, congregacao_id, legenda, marcador = 'NORMAL' } = req.body;
+  if (!idValido(congregacao_id) || !['NORMAL', 'REVISAR', 'CONFLITO'].includes(marcador) ||
+      (legenda != null && !textoValido(legenda, 0, 2000))) {
+    return res.status(400).json({ erro: 'Confira a congregação, o marcador e as observações.' });
+  }
+  let programacao;
+  try {
+    programacao = validarProgramacao(data_inicio, data_fim, req.body.programacao, { permitirLacunas: id !== null });
+  } catch (erro) {
+    if (!(erro instanceof RangeError)) throw erro;
+    return res.status(400).json({ erro: erro.message });
+  }
+  const horario = programacao[0].inicio;
+  const erroValidacao = validarEvento({ titulo, data_inicio, data_fim, horario });
+  if (erroValidacao) return res.status(400).json({ erro: erroValidacao });
+  const [primeiro] = periodosOcupados({ programacao });
+  const duracao = primeiro.termino - primeiro.inicio;
+  const masterId = req.usuario.id;
+  let client;
+  let concluido = false;
+  try {
+    client = await pool.connect();
+    await client.query('BEGIN');
+    await bloquearPlanejamento(client);
+    const atual = id && (await client.query(
+      'SELECT id, congregacao_id, legenda FROM gestao_datas_rascunho WHERE id = $1 AND master_id = $2 AND publicado = FALSE FOR UPDATE',
+      [id, masterId])).rows[0];
+    if (id && !atual) return res.status(404).json({ erro: 'Rascunho não encontrado ou já publicado.' });
+    await bloquearAgendaDaCongregacao(client, atual ? [atual.congregacao_id, congregacao_id] : [congregacao_id]);
+    const congregacao = (await client.query('SELECT id, nome FROM congregacoes WHERE id = $1', [congregacao_id])).rows[0];
+    if (!congregacao) return res.status(404).json({ erro: 'Congregação não encontrada.' });
+
+    const candidatos = await client.query(`
+      SELECT 'rascunho' AS origem, r.id, r.titulo, r.marcador, c.nome AS congregacao,
+             r.data_inicio::text, r.data_fim::text, r.horario::text, r.duracao_minutos,
+             ${colunaProgramacao('rascunho', 'r.id')}
+      FROM gestao_datas_rascunho r
+      JOIN congregacoes c ON c.id = r.congregacao_id
+      WHERE r.master_id = $1 AND NOT r.publicado AND ($4::integer IS NULL OR r.id <> $4)
+        AND r.data_inicio <= $3::date + 1 AND r.data_fim >= $2::date - 1
+      UNION ALL
+      SELECT 'evento', e.id, e.titulo, e.marcador, c.nome,
+             e.data_inicio::text, e.data_fim::text, e.horario::text, e.duracao_minutos,
+             ${colunaProgramacao('evento', 'e.id')}
+      FROM eventos e
+      JOIN congregacoes c ON c.id = e.congregacao_id
+      WHERE e.data_inicio <= $3::date + 1 AND e.data_fim >= $2::date - 1
+      ORDER BY origem, id
+    `, [masterId, data_inicio, data_fim, id]);
+    const conflitos = candidatos.rows.flatMap(evento => {
+      const periodos = sobreposicoes({ programacao }, evento);
+      return periodos.length ? [{ ...evento, periodos }] : [];
+    });
+    const confirmacao = crypto.createHmac('sha256', JWT_SECRET).update(JSON.stringify({
+      masterId, id, congregacao_id, programacao, conflitos,
+    })).digest('hex');
+    if (conflitos.length && req.body.confirmacao_conflitos !== confirmacao) {
+      return res.status(409).json({
+        codigo: 'CONFLITOS_PROGRAMACAO', confirmacao, conflitos,
+        erro: 'Conflito de horários identificado.',
+      });
+    }
+    const marcadores = conflitos.length ? req.body.marcadores_conflitos ?? {} : {};
+    if (typeof marcadores !== 'object' || Array.isArray(marcadores) ||
+        Object.keys(marcadores).some(chave => !conflitos.some(evento => chave === evento.origem + ':' + evento.id)) ||
+        Object.values(marcadores).some(valor => !['NORMAL', 'REVISAR', 'CONFLITO'].includes(valor))) {
+      return res.status(400).json({ erro: 'Marcadores de confirmação inválidos.' });
+    }
+    const parametros = [titulo.trim(), data_inicio, data_fim, horario, duracao, congregacao_id,
+      marcador,
+      Object.hasOwn(req.body, 'legenda') ? legenda?.trim() || null : atual?.legenda ?? null, masterId];
+    const resultado = id
+      ? await client.query(`UPDATE gestao_datas_rascunho
+          SET titulo = $1, data_inicio = $2, data_fim = $3, horario = $4, duracao_minutos = $5,
+              congregacao_id = $6, marcador = $7, legenda = $8
+          WHERE master_id = $9 AND id = $10 RETURNING *`, [...parametros, id])
+      : await client.query(`INSERT INTO gestao_datas_rascunho
+          (titulo, data_inicio, data_fim, horario, duracao_minutos, congregacao_id, marcador, legenda, master_id)
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *`, parametros);
+    const evento = resultado.rows[0];
+    if (id) await client.query('DELETE FROM gestao_datas_programacao WHERE rascunho_id = $1', [id]);
+    await gravarProgramacao(client, 'rascunho', evento.id, programacao);
+    for (const conflito of conflitos) {
+      const novoMarcador = marcadores[conflito.origem + ':' + conflito.id];
+      if (!novoMarcador || novoMarcador === conflito.marcador) continue;
+      const alterado = conflito.origem === 'rascunho'
+        ? await client.query('UPDATE gestao_datas_rascunho SET marcador = $1 WHERE id = $2 AND master_id = $3 AND NOT publicado',
+          [novoMarcador, conflito.id, masterId])
+        : await client.query('UPDATE eventos SET marcador = $1 WHERE id = $2', [novoMarcador, conflito.id]);
+      if (alterado.rowCount !== 1) throw new Error('O evento conflitante foi alterado.');
+    }
+    await client.query('COMMIT');
+    concluido = true;
+    return res.status(id ? 200 : 201).json({
+      evento: { ...evento, congregacao: congregacao.nome, programacao }, marcadores,
+    });
+  } catch (erro) {
+    console.error('Erro ao salvar rascunho com programação:', erro);
+    return res.status(500).json({ erro: 'Erro ao salvar atividade.' });
+  } finally {
+    if (client && !concluido) {
+      try { await client.query('ROLLBACK'); } catch (erro) { console.error('Erro ao reverter rascunho:', erro); }
+    }
+    client?.release();
+  }
+}
+
 app.get('/gestao-datas', verificarToken, somenteMaster, async (req, res) => {
   try {
     const master_id = req.usuario.id;
     const query = `
-      SELECT g.*, c.nome as congregacao 
+      SELECT g.*, c.nome as congregacao, ${colunaProgramacao('rascunho', 'g.id')}
       FROM gestao_datas_rascunho g
       JOIN congregacoes c ON g.congregacao_id = c.id
       WHERE g.master_id = $1 AND g.publicado = FALSE
@@ -1643,6 +1908,7 @@ app.get('/gestao-datas', verificarToken, somenteMaster, async (req, res) => {
 
 
 app.post('/gestao-datas', verificarToken, somenteMaster, async (req, res) => {
+  if (Object.hasOwn(req.body ?? {}, 'programacao')) return salvarRascunhoComProgramacao(req, res);
   try {
     const master_id = req.usuario.id;
     const {
@@ -1797,6 +2063,10 @@ app.post('/gestao-datas', verificarToken, somenteMaster, async (req, res) => {
 
 
 app.put('/gestao-datas/:id', verificarToken, somenteMaster, async (req, res) => {
+  if (Object.hasOwn(req.body ?? {}, 'programacao')) {
+    if (!idValido(req.params.id)) return res.status(400).json({ erro: 'Rascunho inválido.' });
+    return salvarRascunhoComProgramacao(req, res, req.params.id);
+  }
   let client;
   let transacaoAberta = false;
   try {
@@ -1824,15 +2094,22 @@ app.put('/gestao-datas/:id', verificarToken, somenteMaster, async (req, res) => 
     client = await pool.connect();
     await client.query('BEGIN');
     transacaoAberta = true;
+    await bloquearPlanejamento(client);
     // Mesma ordem de bloqueio da publicação: primeiro o rascunho, depois a congregação.
     const atual = await client.query(
-      'SELECT id, congregacao_id FROM gestao_datas_rascunho WHERE id = $1 AND master_id = $2 AND publicado = FALSE FOR UPDATE',
+      `SELECT id, congregacao_id, ${colunaProgramacao('rascunho', 'gestao_datas_rascunho.id')}
+       FROM gestao_datas_rascunho WHERE id = $1 AND master_id = $2 AND publicado = FALSE FOR UPDATE`,
       [id, master_id]
     );
     if (!atual.rowCount) {
       await client.query('ROLLBACK');
       transacaoAberta = false;
       return res.status(404).json({ erro: 'Rascunho não encontrado ou já publicado.' });
+    }
+    if (atual.rows[0].programacao?.length) {
+      await client.query('ROLLBACK');
+      transacaoAberta = false;
+      return res.status(409).json({ erro: 'Envie a programação completa para editar esta atividade.' });
     }
     await bloquearAgendaDaCongregacao(client, [atual.rows[0].congregacao_id, congregacao_id]);
     const congregacao = await client.query('SELECT id, nome FROM congregacoes WHERE id = $1', [congregacao_id]);
@@ -1905,6 +2182,47 @@ app.put('/gestao-datas/:id/marcador', verificarToken, somenteMaster, async (req,
   }
 });
 
+app.delete('/gestao-datas/:id/programacao/:data', verificarToken, somenteMaster, async (req, res) => {
+  const { id, data } = req.params;
+  if (!idValido(id) || !dataValida(data)) return res.status(400).json({ erro: 'Atividade ou data inválida.' });
+  let client;
+  let confirmado = false;
+  try {
+    client = await pool.connect();
+    await client.query('BEGIN');
+    await bloquearPlanejamento(client);
+    const { rows: [rascunho] } = await client.query(`
+      SELECT r.id, c.nome AS congregacao, ${colunaProgramacao('rascunho', 'r.id')}
+      FROM gestao_datas_rascunho r JOIN congregacoes c ON c.id = r.congregacao_id
+      WHERE r.id = $1 AND r.master_id = $2 AND NOT r.publicado FOR UPDATE OF r
+    `, [id, req.usuario.id]);
+    if (!rascunho?.programacao?.some(dia => dia.data === data)) {
+      return res.status(404).json({ erro: 'Dia programado não encontrado neste rascunho.' });
+    }
+    if (rascunho.programacao.length === 1) {
+      return res.status(409).json({ erro: 'Para excluir o último dia, remova a atividade inteira.' });
+    }
+    const programacao = rascunho.programacao.filter(dia => dia.data !== data);
+    const limites = limitesDaProgramacao(programacao);
+    await client.query('DELETE FROM gestao_datas_programacao WHERE rascunho_id = $1 AND data = $2', [id, data]);
+    const { rows: [evento] } = await client.query(`
+      UPDATE gestao_datas_rascunho SET data_inicio = $2, data_fim = $3, horario = $4, duracao_minutos = $5
+      WHERE id = $1 RETURNING *
+    `, [id, limites.inicio, limites.fim, limites.horario, limites.duracao]);
+    await client.query('COMMIT');
+    confirmado = true;
+    return res.json({ evento: { ...evento, congregacao: rascunho.congregacao, programacao } });
+  } catch (erro) {
+    console.error('Erro ao excluir dia da programação:', erro);
+    return res.status(500).json({ erro: 'Não foi possível excluir este dia.' });
+  } finally {
+    if (client && !confirmado) {
+      try { await client.query('ROLLBACK'); } catch { console.error('Erro ao reverter exclusão de dia.'); }
+    }
+    client?.release();
+  }
+});
+
 app.delete('/gestao-datas/:id', verificarToken, somenteMaster, async (req, res) => {
   try {
     const { id } = req.params;
@@ -1930,6 +2248,7 @@ app.post('/gestao-datas/publicar', verificarToken, somenteMaster, async (req, re
     client = await pool.connect();
     await client.query('BEGIN');
     transacaoAberta = true;
+    await bloquearPlanejamento(client);
 
     const master_id = req.usuario.id;
     const confirmarConflitos = req.body?.confirmar_conflitos === true;
@@ -1938,7 +2257,7 @@ app.post('/gestao-datas/publicar', verificarToken, somenteMaster, async (req, re
     const rascunhosRes = await client.query(`
       SELECT r.id, r.titulo, r.data_inicio::text AS data_inicio, r.data_fim::text AS data_fim,
              r.horario::text AS horario, r.duracao_minutos, r.congregacao_id,
-             r.marcador, c.nome AS congregacao
+             r.marcador, c.nome AS congregacao, ${colunaProgramacao('rascunho', 'r.id')}
       FROM gestao_datas_rascunho r
       JOIN congregacoes c ON c.id = r.congregacao_id
       WHERE r.master_id = $1 AND r.publicado = FALSE
@@ -1960,11 +2279,11 @@ app.post('/gestao-datas/publicar', verificarToken, somenteMaster, async (req, re
     const publicadosRes = await client.query(`
       SELECT e.id, e.titulo, e.data_inicio::text AS data_inicio, e.data_fim::text AS data_fim,
              e.horario::text AS horario, COALESCE(e.duracao_minutos, 60) AS duracao_minutos,
-             e.congregacao_id, c.nome AS congregacao
+             e.congregacao_id, c.nome AS congregacao, ${colunaProgramacao('evento', 'e.id')}
       FROM eventos e
       JOIN congregacoes c ON c.id = e.congregacao_id
       WHERE e.congregacao_id = ANY($1::integer[])
-        AND e.data_inicio <= $3::date AND e.data_fim >= $2::date;
+        AND e.data_inicio <= $3::date + 1 AND e.data_fim >= $2::date - 1;
     `, [congregacoes, inicio, fim]);
 
     const conflitos = [];
@@ -2028,9 +2347,9 @@ app.post('/gestao-datas/publicar', verificarToken, somenteMaster, async (req, re
     }
 
     for (const rascunho of rascunhos) {
-      await client.query(`
-        INSERT INTO eventos (titulo, data_inicio, data_fim, horario, duracao_minutos, congregacao_id, criado_por_usuario_id, legenda)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8);
+      const publicado = await client.query(`
+        INSERT INTO eventos (titulo, data_inicio, data_fim, horario, duracao_minutos, congregacao_id, criado_por_usuario_id, legenda, marcador)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id;
       `, [
         rascunho.titulo,
         rascunho.data_inicio,
@@ -2041,7 +2360,11 @@ app.post('/gestao-datas/publicar', verificarToken, somenteMaster, async (req, re
         master_id,
         // Observações são privadas do planejamento, inclusive na publicação excepcional.
         null,
+        rascunho.marcador,
       ]);
+      if (rascunho.programacao?.length) {
+        await gravarProgramacao(client, 'evento', publicado.rows[0].id, rascunho.programacao);
+      }
     }
 
     await client.query(
@@ -2093,6 +2416,11 @@ const iniciarServidor = async () => {
     const server = app.listen(PORT, () => {
       console.log(`✅ Servidor rodando na porta ${server.address().port}!`);
     });
+    if (profileMedia || muralMedia) {
+      const limpeza = setInterval(() => { void limparMidiaOrfa(); }, 15 * 60 * 1000);
+      limpeza.unref();
+      server.once('close', () => clearInterval(limpeza));
+    }
 
   } catch (erro) {
     console.error('❌ Não foi possível conectar ao banco. Execute npm run db:migrate:', erro);

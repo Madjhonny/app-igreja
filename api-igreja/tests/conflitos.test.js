@@ -22,7 +22,7 @@ const input = {
   horario: '19:30', congregacao_id: 10,
 };
 
-function setup({ user = master, drafts = [], existing = [], failInsert = false, draftConflicts = [], failDraftUpdate = false } = {}) {
+function setup({ user = master, drafts = [], existing = [], failInsert = false, draftConflicts = [], failDraftUpdate = false, failProgramacao = false } = {}) {
   const routes = new Map();
   const queries = [];
   let committed = false;
@@ -53,21 +53,36 @@ function setup({ user = master, drafts = [], existing = [], failInsert = false, 
       }
       if (sql.includes('UPDATE gestao_datas_rascunho') && sql.includes('SET titulo')) {
         if (failDraftUpdate) throw Error('Falha simulada');
-        return { rows: [{ ...draft(Number(params[7])), titulo: params[0], horario: params[3], duracao_minutos: params[4], marcador: params[6] }], rowCount: 1 };
+        const id = sql.includes('id = $10') ? params[9] : params[7];
+        return { rows: [{ ...draft(Number(id)), titulo: params[0], horario: params[3], duracao_minutos: params[4], marcador: params[6] }], rowCount: 1 };
       }
       if (sql.includes('FROM eventos') && sql.includes('ANY($1::integer[])')) {
         return { rows: existing, rowCount: existing.length };
       }
-      if (sql.includes('FROM eventos') && sql.includes('EXTRACT(EPOCH')) {
+      if (sql.includes('UNION ALL')) {
+        return { rows: [...draftConflicts, ...existing] };
+      }
+      if (sql.includes('FROM eventos') && sql.includes('id <> $4')) {
         return { rows: existing, rowCount: existing.length };
       }
       if (sql.includes('FROM eventos WHERE id = $1 FOR UPDATE')) {
         return { rows: [published(Number(params[0]))], rowCount: 1 };
       }
       if (sql.includes('INSERT INTO eventos')) {
+        if (sql.includes('INSERT INTO eventos_programacao')) {
+          if (failProgramacao) throw Error('Falha ao copiar programação');
+          return { rows: [], rowCount: 1 };
+        }
         if (failInsert) throw Error('Simulação de erro de banco');
         insertCount++;
         return { rows: [{ id: insertCount, ...input }], rowCount: 1 };
+      }
+      if (sql.includes('INSERT INTO gestao_datas_programacao') || sql.includes('DELETE FROM gestao_datas_programacao')) {
+        if (failProgramacao) throw Error('Falha ao salvar programação');
+        return { rows: [], rowCount: 1 };
+      }
+      if (sql.includes('INSERT INTO gestao_datas_rascunho')) {
+        return { rows: [draft(2)], rowCount: 1 };
       }
       if (sql.includes('UPDATE eventos')) {
         return { rows: [{ id: 2, ...input }], rowCount: 1 };
@@ -89,6 +104,7 @@ function setup({ user = master, drafts = [], existing = [], failInsert = false, 
     },
   };
   const mocks = {
+    './services/programacao-diaria': require('../services/programacao-diaria'),
     './services/monitoring': require('../services/monitoring'),
     express,
     cors: () => () => {},
@@ -108,6 +124,7 @@ function setup({ user = master, drafts = [], existing = [], failInsert = false, 
     process: { env: { JWT_SECRET: 'test-only' } },
     console: { error() {} },
     Buffer,
+    RangeError,
   });
 
   return {
@@ -254,8 +271,8 @@ test('edição direta não trata o próprio evento como conflito', async () => {
   const db = setup();
   const res = await db.call('put', '/eventos/:id', input);
   assert.equal(res.code, 200);
-  const query = db.queries.find(x => x.sql.includes('EXTRACT(EPOCH'));
-  assert.equal(query.params[5], 2);
+  const query = db.queries.find(x => x.sql.includes('id <> $4'));
+  assert.equal(query.params[3], 2);
   assert.equal(db.committed, true);
 });
 
@@ -265,6 +282,73 @@ test('edição direta rejeita sobreposição com outro evento', async () => {
   assert.equal(res.code, 409);
   assert.equal(db.committed, false);
   assert.equal(db.rolledBack, true);
+});
+
+const programacao = [
+  { data: '2026-11-15', inicio: '19:00', termino: '21:00', termina_no_dia_seguinte: false },
+  { data: '2026-11-16', inicio: '08:00', termino: '10:00', termina_no_dia_seguinte: false },
+];
+const periodoInput = { ...input, data_fim: '2026-11-16', programacao };
+
+test('cria um rascunho com a programação diária e reverte se a gravação dos dias falhar', async () => {
+  for (const failProgramacao of [false, true]) {
+    const db = setup({ failProgramacao });
+    const res = await db.call('post', '/gestao-datas', periodoInput);
+    assert.equal(res.code, failProgramacao ? 500 : 201);
+    assert.equal(db.committed, !failProgramacao);
+    assert.equal(db.rolledBack, failProgramacao);
+    const gravacao = db.queries.find(q => q.sql.includes('INSERT INTO gestao_datas_programacao'));
+    assert.deepEqual(JSON.parse(gravacao.params[1]), programacao);
+  }
+});
+
+test('rejeita programação incompleta antes de gravar qualquer rascunho', async () => {
+  const db = setup();
+  const res = await db.call('post', '/gestao-datas', { ...periodoInput, programacao: programacao.slice(0, 1) });
+  assert.equal(res.code, 400);
+  assert.equal(db.queries.length, 0);
+});
+
+test('cliente legado não sobrescreve o intervalo de um rascunho com programação', async () => {
+  const db = setup({ drafts: [{ ...draft(2), programacao }] });
+  const res = await db.call('put', '/gestao-datas/:id', { ...input, duracao_minutos: 60, marcador: 'NORMAL' });
+  assert.equal(res.code, 409);
+  assert.equal(db.rolledBack, true);
+  assert.equal(db.committed, false);
+});
+
+test('edição substitui a programação inteira do mesmo rascunho na transação', async () => {
+  const db = setup({ drafts: [draft(2)] });
+  const res = await db.call('put', '/gestao-datas/:id', periodoInput);
+  assert.equal(res.code, 200);
+  assert.equal(res.data.evento.id, 2);
+  const remover = db.queries.findIndex(q => q.sql.includes('DELETE FROM gestao_datas_programacao'));
+  const gravar = db.queries.findIndex(q => q.sql.includes('INSERT INTO gestao_datas_programacao'));
+  assert.ok(remover >= 0 && gravar > remover);
+  assert.equal(db.queries.at(-1).sql, 'COMMIT');
+});
+
+test('publica um único evento e copia os dias ao novo ID antes de marcar o rascunho', async () => {
+  for (const failProgramacao of [false, true]) {
+    const db = setup({ drafts: [{ ...draft(2), data_fim: '2026-11-16', programacao }], failProgramacao });
+    const res = await db.call('post', '/gestao-datas/publicar');
+    assert.equal(res.code, failProgramacao ? 500 : 200);
+    assert.equal(db.inserts, 1);
+    assert.equal(db.committed, !failProgramacao);
+    assert.equal(db.rolledBack, failProgramacao);
+    const gravacao = db.queries.find(q => q.sql.includes('INSERT INTO eventos_programacao'));
+    assert.equal(gravacao.params[0], 1);
+    assert.deepEqual(JSON.parse(gravacao.params[1]), programacao);
+  }
+});
+
+test('publicação compara o horário do dia e não o horário de referência do rascunho', async () => {
+  const rascunho = { ...draft(2), data_fim: '2026-11-16', horario: '19:00', programacao };
+  const livre = setup({ drafts: [rascunho], existing: [published(12, '2026-11-16', '19:00')] });
+  assert.equal((await livre.call('post', '/gestao-datas/publicar')).code, 200);
+  const ocupado = setup({ drafts: [rascunho], existing: [published(12, '2026-11-16', '09:00')] });
+  assert.equal((await ocupado.call('post', '/gestao-datas/publicar')).code, 409);
+  assert.equal(ocupado.inserts, 0);
 });
 
 const draftInput = { ...input, horario: '18:30', duracao_minutos: 90, marcador: 'NORMAL', legenda: 'Descrição' };
