@@ -575,11 +575,11 @@ export default function TelaEventos() {
         <View style={styles.postHeader}>
           <TouchableOpacity
             style={styles.authorContainer}
-            disabled={convidado}
+            disabled={convidado || !post.usuario_id}
             accessibilityRole="button"
             accessibilityLabel={`Perfil de ${post.autor}`}
             onPress={() => {
-              if (!convidado) {
+              if (!convidado && post.usuario_id) {
                 router.push({
                   pathname: '/perfil-publico',
                   params: { id: post.usuario_id }
@@ -892,9 +892,9 @@ export default function TelaEventos() {
 
         {/* Nome do Autor e Legenda no Rodapé */}
         <View testID="mural-legenda-fullscreen" style={[styles.fullscreenFooterClean, alturaPagina < 500 && styles.fullscreenFooterCompact]}>
-          <TouchableOpacity accessibilityRole="button" accessibilityLabel={`Perfil de ${post.autor}`} disabled={convidado} focusable={indiceAcessivel === index}
+          <TouchableOpacity accessibilityRole="button" accessibilityLabel={`Perfil de ${post.autor}`} disabled={convidado || !post.usuario_id} focusable={indiceAcessivel === index && !!post.usuario_id}
             style={styles.authorRowFooter}
-            onPress={() => { setModoFullscreen(false); if (!convidado) router.push({ pathname: '/perfil-publico', params: { id: post.usuario_id } } as any); }}
+            onPress={() => { setModoFullscreen(false); if (!convidado && post.usuario_id) router.push({ pathname: '/perfil-publico', params: { id: post.usuario_id } } as any); }}
           >
             {autorFoto ? (
               <Image source={{ uri: autorFoto }} style={styles.authorAvatarFooter} />

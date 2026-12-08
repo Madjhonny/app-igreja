@@ -25,3 +25,11 @@ Os contadores ficam em memória, limitados a 100 por categoria. O envio ocorre a
 ## Limites
 
 O diagnóstico é de melhor esforço: pode perder eventos se o app fechar ou o envio falhar. Não captura falhas fatais nativas, todos os erros JavaScript ou indisponibilidade total permanente do servidor. Contadores não autenticados não devem ser considerados prova de incidentes. Alertas externos são uma etapa separada. Nenhum serviço pago ou SDK novo é necessário.
+
+## Retenção e exclusão de conta na 1.5.0
+
+- O banco ativo remove a conta e os dados pessoais dependentes na transação de exclusão. A autoria é desvinculada dos eventos, planejamentos publicados e publicações institucionais preservados. Rascunhos ativos são transferidos ao MASTER aprovado selecionado. Respostas de terceiros permanecem, com um marcador neutro no lugar do comentário pai removido.
+- Publicações antigas do Mural sem classificação são preservadas como institucionais. Desvincular a autoria não higieniza nomes, imagens ou outros dados pessoais já incluídos no texto ou na mídia da publicação.
+- A sessão e a preferência local de notificações são limpas no dispositivo que conclui a operação. Outros dispositivos perdem acesso na próxima validação autenticada. O service worker guarda arquivos do aplicativo e não armazena respostas de perfil nem sessão.
+- As fotos de perfil protegidas deixam de ser entregues pela API assim que a conta ou a associação da foto é removida. As mídias externas gerenciadas pelo app permanecem identificadas nas tabelas de reservas até a exclusão no provedor. Depois da tentativa imediata de remover a foto, o serviço tenta novamente em ciclos de 15 minutos para reservas órfãs criadas há mais de uma hora, quando a integração correspondente está ativa.
+- A rotina de backup do repositório não define retenção, e o código não determina a retenção efetiva de logs da hospedagem, backups existentes ou caches externos. Os prazos precisam ser confirmados na configuração de cada provedor. Uma restauração deve passar pela reconciliação de exclusões ocorridas após o snapshot antes de receber tráfego. O fluxo da aplicação não apaga snapshots preexistentes.

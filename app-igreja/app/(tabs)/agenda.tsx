@@ -33,7 +33,8 @@ import {
 import type { GestureResponderEvent } from 'react-native';
 import { router, useFocusEffect } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
-import { monthMarks, createLatestMonthRequest, monthEvents } from '@/services/agenda-month';
+import { monthMarks, createLatestMonthRequest, monthEvents, temProgramacaoNoMes } from '@/services/agenda-month';
+import { rotuloDiaProgramado, type DiaProgramado } from '@/services/programacao-diaria';
 
 const cores = {
   verde: '#2A4B4C',
@@ -287,15 +288,10 @@ export default function TelaAgenda() {
 
   // Filtro local de congregações
   const eventosFiltrados = useMemo(
-    () =>
-      congregacaoFiltrada === null
-        ? eventosDoMes
-        : eventosDoMes.filter(
-            evento =>
-              Number(evento.congregacao_id) ===
-              congregacaoFiltrada
-          ),
-    [eventosDoMes, congregacaoFiltrada]
+    () => eventosDoMes.filter(evento =>
+      (congregacaoFiltrada === null || Number(evento.congregacao_id) === congregacaoFiltrada) &&
+      temProgramacaoNoMes(evento, anoAtual, mesAtual)),
+    [eventosDoMes, congregacaoFiltrada, anoAtual, mesAtual]
   );
 
   const nomeCongregacaoFiltrada =
@@ -1457,7 +1453,7 @@ export default function TelaAgenda() {
                                 styles.eventCardDate
                               }
                             >
-                              {evento.horario || 'Horário não informado'}
+                              {evento.programacao?.length > 1 ? 'Horários por dia' : evento.horario || 'Horário não informado'}
                             </Text>
                           </View>
 
@@ -1993,6 +1989,17 @@ export default function TelaAgenda() {
                     </Text>
                   </View>
 
+                  {!!eventoSelecionado?.programacao?.length && (
+                    <View style={{ gap: 6, marginVertical: 10 }}>
+                      <Text style={styles.modalInfoLabel}>Programação</Text>
+                      {(eventoSelecionado.programacao as DiaProgramado[]).map(dia => (
+                        <Text key={dia.data} style={styles.modalInfoText}>
+                          {rotuloDiaProgramado(dia.data)} · {dia.inicio} – {dia.termino}{dia.termina_no_dia_seguinte ? ' (dia seguinte)' : ''}
+                        </Text>
+                      ))}
+                    </View>
+                  )}
+
                   {eventoSelecionado?.legenda ? (
                     <View
                       style={[
@@ -2058,8 +2065,12 @@ export default function TelaAgenda() {
                           router.push({
                             pathname:
                               '/editar-evento',
-                            params:
-                              eventoSelecionado,
+                            params: {
+                              ...eventoSelecionado,
+                              programacao: eventoSelecionado.programacao?.length
+                                ? 'sim'
+                                : undefined,
+                            },
                           } as never);
                         }}
                         activeOpacity={0.85}
