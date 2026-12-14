@@ -473,6 +473,38 @@ const somenteMaster = (req, res, next) => {
 };
 
 const pushLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 60, standardHeaders: 'draft-8', legacyHeaders: false });
+app.get('/notificacoes/congregacoes', verificarToken, verificarAprovacao, async (req, res) => {
+  try {
+    const { rows } = await pool.query(`SELECT c.id, c.nome,
+      COALESCE(p.ativo, c.id = $2, FALSE) AS ativo
+      FROM congregacoes c
+      LEFT JOIN push_preferencias_congregacoes p ON p.congregacao_id = c.id AND p.usuario_id = $1
+      ORDER BY c.nome, c.id`, [req.usuario.id, req.usuario.congregacao_id]);
+    res.set('Cache-Control', 'private, no-store');
+    return res.json(rows);
+  } catch {
+    return res.status(500).json({ erro: 'Não foi possível carregar as preferências de notificação.' });
+  }
+});
+
+app.put('/notificacoes/congregacoes/:id', pushLimiter, verificarToken, verificarAprovacao, async (req, res) => {
+  const { id } = req.params;
+  const ativo = req.body?.ativo;
+  if (!idValido(id) || typeof ativo !== 'boolean') {
+    return res.status(400).json({ erro: 'Preferência de notificação inválida.' });
+  }
+  try {
+    const { rowCount } = await pool.query(`INSERT INTO push_preferencias_congregacoes (usuario_id, congregacao_id, ativo)
+      SELECT $1, c.id, $3 FROM congregacoes c WHERE c.id = $2
+      ON CONFLICT (usuario_id, congregacao_id) DO UPDATE SET ativo = EXCLUDED.ativo`,
+    [req.usuario.id, id, ativo]);
+    if (!rowCount) return res.status(404).json({ erro: 'Congregação não encontrada.' });
+    return res.status(204).end();
+  } catch {
+    return res.status(500).json({ erro: 'Não foi possível salvar a preferência de notificação.' });
+  }
+});
+
 app.post('/notificacoes/dispositivo', pushLimiter, verificarToken, verificarAprovacao, async (req, res) => {
   if (!push) return res.status(503).json({ erro: 'Notificações temporariamente indisponíveis.' });
   try {

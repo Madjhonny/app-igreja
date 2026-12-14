@@ -30,8 +30,13 @@ function createPushNotifications({ pool, accessToken, fetchImpl = fetch, logger 
     const ids = [...new Set(congregationIds.map(Number))];
     if (!ids.length) return;
     await client.query(`INSERT INTO push_jobs (device_id, revoke_hash, congregacao_id)
-      SELECT d.id, d.revoke_hash, u.congregacao_id FROM push_devices d JOIN usuarios u ON u.id = d.usuario_id
-      WHERE u.status_conta = 'APROVADO' AND u.token_version = d.token_version AND u.congregacao_id = ANY($1::integer[]) AND d.expires_at > NOW()`, [ids]);
+      SELECT d.id, d.revoke_hash, c.id
+      FROM congregacoes c
+      JOIN usuarios u ON u.status_conta = 'APROVADO'
+      JOIN push_devices d ON d.usuario_id = u.id AND u.token_version = d.token_version
+      LEFT JOIN push_preferencias_congregacoes p ON p.usuario_id = u.id AND p.congregacao_id = c.id
+      WHERE c.id = ANY($1::integer[]) AND d.expires_at > NOW()
+        AND COALESCE(p.ativo, u.congregacao_id = c.id)`, [ids]);
   }
 
   async function expo(path, body) {
@@ -54,9 +59,12 @@ function createPushNotifications({ pool, accessToken, fetchImpl = fetch, logger 
   async function sendBatch() {
     const { rows } = await pool.query(`WITH candidates AS (
       SELECT j.id FROM push_jobs j JOIN push_devices d ON d.id = j.device_id AND d.revoke_hash = j.revoke_hash
-      JOIN usuarios u ON u.id = d.usuario_id WHERE j.state = 'queued' AND j.due_at <= NOW()
+      JOIN usuarios u ON u.id = d.usuario_id
+      LEFT JOIN push_preferencias_congregacoes p ON p.usuario_id = u.id AND p.congregacao_id = j.congregacao_id
+      WHERE j.state = 'queued' AND j.due_at <= NOW()
       AND j.created_at > NOW() - INTERVAL '24 hours' AND d.expires_at > NOW()
-      AND u.status_conta = 'APROVADO' AND u.token_version = d.token_version AND u.congregacao_id = j.congregacao_id
+      AND u.status_conta = 'APROVADO' AND u.token_version = d.token_version
+      AND COALESCE(p.ativo, u.congregacao_id = j.congregacao_id)
       ORDER BY j.id LIMIT 100 FOR UPDATE OF j SKIP LOCKED
     ) UPDATE push_jobs j SET state = 'sending', due_at = NOW() + INTERVAL '2 minutes'
       FROM candidates c, push_devices d WHERE j.id = c.id AND d.id = j.device_id
