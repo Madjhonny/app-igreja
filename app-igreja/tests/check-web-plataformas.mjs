@@ -84,6 +84,7 @@ async function verificarNavegador(page, origem, { login, tab, logout, postId, po
   assert.equal((await pool.query('SELECT 1 FROM mural_interesses WHERE usuario_id=$1 AND post_id=$2', [users.Master, postId])).rowCount, 0);
   await page.getByTestId('filtro-todos').click();
   await page.setViewportSize({ width: 390, height: 844 });
+  await tab('Eventos', page);
   await page.getByRole('button', { name: 'Nova publicação' }).click();
   await page.waitForURL('**/criar-post');
   const imagem = await page.evaluate(() => {

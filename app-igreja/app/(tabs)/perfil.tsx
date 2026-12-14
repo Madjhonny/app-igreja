@@ -1,5 +1,6 @@
 
 import { useAppDialog } from '@/components/app-dialog';
+import { NotificacoesCongregacoes } from '@/components/notificacoes-congregacoes';
 import {
   clearSession,
   canManage,
@@ -47,6 +48,7 @@ export default function TelaPerfil() {
   const [navegando, setNavegando] = useState(false);
   const [pushStatus, setPushStatus] = useState<'active' | 'pending' | 'off'>('off');
   const [pushBusy, setPushBusy] = useState(false);
+  const [notificacoesUsuario, setNotificacoesUsuario] = useState<number | null>(null);
   const pushUserId = usuario?.id;
 
   useFocusEffect(useCallback(() => {
@@ -420,15 +422,19 @@ export default function TelaPerfil() {
         </TouchableOpacity>
 
         {pushAvailable && usuario?.status_conta === 'APROVADO' && (
-          <TouchableOpacity style={styles.menuCard} onPress={alterarNotificacoes} disabled={pushBusy}
-            accessibilityRole="button" accessibilityLabel={pushStatus === 'off' ? 'Ativar notificações' : 'Desativar notificações'}>
+          <TouchableOpacity style={styles.menuCard} onPress={() => setNotificacoesUsuario(usuario.id)}
+            accessibilityRole="button" accessibilityLabel="Notificações da agenda">
             <View style={styles.menuIconContainer}><Ionicons name="notifications-outline" size={24} color={cores.verde} /></View>
             <View style={styles.menuTextContainer}>
               <Text style={styles.menuTitle}>Notificações da agenda</Text>
-              <Text style={styles.menuSubtitle}>{pushStatus === 'active' ? 'Ativas — toque para desativar' : pushStatus === 'pending' ? 'Desativação pendente — toque para tentar novamente' : 'Receba avisos de novos eventos da sua congregação'}</Text>
+              <Text style={styles.menuSubtitle}>Escolha de quais congregações quer receber avisos.</Text>
             </View>
-            {pushBusy ? <ActivityIndicator color={cores.verde} /> : <Ionicons name="chevron-forward" size={20} color="#999" />}
+            <Ionicons name="chevron-forward" size={20} color="#999" />
           </TouchableOpacity>
+        )}
+        {pushAvailable && usuario?.status_conta === 'APROVADO' && notificacoesUsuario === usuario.id && (
+          <NotificacoesCongregacoes key={usuario.id} fechar={() => setNotificacoesUsuario(null)}
+            alterarNesteAparelho={alterarNotificacoes} status={pushStatus} atualizandoAparelho={pushBusy} />
         )}
 
         {/* DADOS E SEGURANÇA */}

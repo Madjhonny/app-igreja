@@ -268,6 +268,7 @@ export async function verificarAcessibilidade({
   console.log('OK 13.15: foco de menu, fullscreen e comentários, atalhos, Escape e texto alternativo.');
 
   await page.setViewportSize({ width: 320, height: 568 });
+  await tab('Eventos');
   assert.ok(!(await page.locator('meta[name=viewport]').getAttribute('content')).match(/user-scalable\s*=\s*no|maximum-scale/));
   const cdp = await page.context().newCDPSession(page);
   await cdp.send('Emulation.setPageScaleFactor', { pageScaleFactor: 2 });
@@ -275,6 +276,7 @@ export async function verificarAcessibilidade({
   await cdp.send('Emulation.setPageScaleFactor', { pageScaleFactor: 1 });
   await page.waitForFunction(() => innerWidth === 320 && Math.abs(visualViewport.scale - 1) < 0.01);
   await cdp.detach();
+  await card.waitFor();
   const textosAmpliados = await page.evaluate(() => {
     const textos = [...document.querySelectorAll('[role="heading"], [data-testid="filtro-todos"] > div, [data-testid^="mural-abrir-"] > div')];
     const tamanhos = textos.map(el => parseFloat(getComputedStyle(el).fontSize));

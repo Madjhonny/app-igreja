@@ -69,7 +69,7 @@ export async function verificarResponsividade({ page, pool, users, congregation,
     const header = page.getByRole('heading', { name: nome, exact: true });
     await page.waitForFunction(texto => {
       return [...document.querySelectorAll('[role="heading"]')].some(el =>
-        el.textContent === texto && Math.abs(el.getBoundingClientRect().left - 22) <= 1
+        el.textContent === texto && Math.abs(el.getBoundingClientRect().left - (innerWidth >= 1100 ? el.closest('[data-testid="painel-agenda"], [data-testid="painel-mural"]')?.getBoundingClientRect().left : 0) - 22) <= 1
       );
     }, nome);
     return header;
@@ -142,6 +142,29 @@ export async function verificarResponsividade({ page, pool, users, congregation,
     dentro(filtroAgenda, viewport, 'Filtro da Agenda fora da tela');
     assert.ok(filtroAgenda.y >= cabA.y + cabA.height, 'Cabeçalho sobre o filtro da Agenda');
     await semRolagemHorizontal(page);
+    if (width >= 1100) {
+      const esquerda = await caixa(page.getByTestId('painel-agenda'));
+      const direita = await caixa(page.getByTestId('painel-mural'));
+      assert.ok(esquerda.x + esquerda.width < direita.x && direita.width > esquerda.width);
+      assert.ok((await caixa(texto('Atividades do Mês'))).y >= (await caixa(calendario)).y + (await caixa(calendario)).height - 1);
+      const cartao = page.getByTestId('mural-card-' + postIds[0]);
+      await cartao.waitFor();
+      const rolagem = await cartao.evaluateHandle(el => {
+        for (let pai = el.parentElement; pai; pai = pai.parentElement) {
+          if (pai.scrollHeight > pai.clientHeight && /auto|scroll/.test(getComputedStyle(pai).overflowY)) return pai;
+        }
+        throw new Error('Feed sem rolagem vertical independente');
+      });
+      await rolagem.evaluate(el => { el.scrollTop = 0; });
+      const inicio = await caixa(cartao);
+      const agendaAntes = await caixa(calendario);
+      await rolagem.evaluate(el => { el.scrollTop = 120; });
+      assert.ok((await caixa(cartao)).y <= inicio.y - 100);
+      assert.deepEqual(await caixa(calendario), agendaAntes);
+      await rolagem.evaluate(el => { el.scrollTop = 0; });
+      await rolagem.dispose();
+      await captura(nome + '-painel-conjunto');
+    }
     await captura(nome + '-agenda');
     const dias = page.getByTestId('agenda-dias-semana');
     const nomesDias = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
@@ -196,7 +219,8 @@ export async function verificarResponsividade({ page, pool, users, congregation,
       }, { id, iw, ih });
       const box = await caixa(card);
       const foto = await caixa(imagem);
-      assert.ok(Math.abs(box.x + box.width / 2 - width / 2) <= 2 && box.width <= 640.5, nome + ' card fora do centro');
+      const painel = width >= 1100 ? await caixa(page.getByTestId('painel-mural')) : viewport;
+      assert.ok(Math.abs(box.x + box.width / 2 - (painel.x + painel.width / 2)) <= 2 && box.width <= 640.5, nome + ' card fora do centro');
       dentro(foto, box, 'Imagem fora do card');
       const marcador = await toque(card.getByTestId('interesse-feed-' + id));
       dentro(marcador, box, 'Marcador fora do card');
@@ -223,8 +247,12 @@ export async function verificarResponsividade({ page, pool, users, congregation,
     if (capturarDetalhes) await captura(nome + '-menu');
     await menu.getByRole('button', { name: 'Cancelar' }).click();
     await menu.waitFor({ state: 'hidden' });
-    await primeiro.getByRole('button', { name: 'Ampliar publicação: ' + tituloMural }).click();
-    await page.getByLabel('Eventos', { exact: true }).waitFor({ state: 'hidden' });
+    const ampliar = primeiro.getByRole('button', { name: 'Ampliar publicação: ' + tituloMural });
+    await ampliar.scrollIntoViewIfNeeded();
+    const posicaoFeed = await caixa(primeiro);
+    const posicaoAgenda = width >= 1100 ? await caixa(calendario) : null;
+    await ampliar.click();
+    await page.getByLabel(width >= 1100 ? 'Agenda e Eventos' : 'Eventos', { exact: true }).waitFor({ state: 'hidden' });
     await slideVisivel(postIds[0]);
     await imagemFullscreen(postIds[0], midias[0]);
     const slide = page.getByTestId('mural-slide-' + postIds[0]);
@@ -304,7 +332,11 @@ export async function verificarResponsividade({ page, pool, users, congregation,
     }
     await page.getByTestId('mural-slide-' + ultimoSlide).getByTestId('voltar-fullscreen').click();
     await page.getByRole('heading', { name: 'Eventos', exact: true }).waitFor();
-    await page.getByLabel('Eventos', { exact: true }).waitFor({ state: 'visible' });
+    await page.getByLabel(width >= 1100 ? 'Agenda e Eventos' : 'Eventos', { exact: true }).waitFor({ state: 'visible' });
+    if (posicaoAgenda) {
+      assert.deepEqual(await caixa(calendario), posicaoAgenda, 'A Agenda mudou ao fechar a tela cheia');
+      assert.ok(Math.abs((await caixa(primeiro)).y - posicaoFeed.y) <= 1, 'O feed perdeu sua posição');
+    }
     console.log('OK 13.13: ' + nome + ' Agenda, mural e fullscreen.');
   }
   await logout();

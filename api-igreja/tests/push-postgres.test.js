@@ -16,7 +16,7 @@ const dbUrl = process.env.PUSH_TEST_DATABASE_URL;
 test('PostgreSQL real: migração, fila transacional, escopo, revogação e recibo', { skip: !dbUrl }, async () => {
   const { pool, fechar } = await abrirSchemaDeTeste(dbUrl, 'agenda_push_test', 'push_fila');
   try {
-    for (const filename of ['001_initial_schema.sql', '003_password_recovery.sql', '20261120_push_notifications.sql']) {
+    for (const filename of ['001_initial_schema.sql', '003_password_recovery.sql', '20261120_push_notifications.sql', '20261214_notificacoes_congregacoes.sql']) {
       await pool.query(await readFile(path.join(__dirname, '../migrations', filename), 'utf8'));
     }
     const congregation = await pool.query("INSERT INTO congregacoes (nome) VALUES ('Teste Push A'), ('Teste Push B') RETURNING id");
@@ -47,6 +47,14 @@ test('PostgreSQL real: migração, fila transacional, escopo, revogação e reci
     assert.equal((await pool.query('SELECT * FROM push_devices WHERE usuario_id=$1', [one.id])).rowCount, 0);
     await service.revoke({ key: '3'.repeat(64) });
     assert.equal((await pool.query('SELECT * FROM push_devices WHERE usuario_id=$1', [other.id])).rowCount, 0);
+    await service.register(one, { token: 'ExpoPushToken[device_test_new]', key: 'a'.repeat(64), platform: 'android' });
+    await pool.query('INSERT INTO push_preferencias_congregacoes VALUES ($1, $2, FALSE), ($1, $3, TRUE)', [one.id, a, b]);
+    await service.enqueue(pool, [a, b, b]);
+    assert.deepEqual((await pool.query(`SELECT j.congregacao_id FROM push_jobs j
+      JOIN push_devices d ON d.id = j.device_id WHERE d.usuario_id = $1`, [one.id])).rows, [{ congregacao_id: b }]);
+    await pool.query('UPDATE push_preferencias_congregacoes SET ativo = FALSE WHERE usuario_id = $1 AND congregacao_id = $2', [one.id, b]);
+    await service.drain();
+    assert.equal(sent.length, 1);
   } finally { await fechar(); }
 });
 
@@ -60,6 +68,7 @@ test('HTTP + PostgreSQL real: login, escopo, concorrência e revogação de sess
       '20261119_profile_cloudinary_assets.sql', '20261119_mural_cloudinary_assets.sql',
       '20261120_push_notifications.sql', '20261124_mural_interesses.sql',
       '20261207_programacao_diaria.sql', '20261208_marcador_evento_publicado.sql', '20261209_exclusao_conta.sql',
+      '20261214_notificacoes_congregacoes.sql',
     ]) {
       await pool.query(await readFile(path.join(__dirname, '../migrations', filename), 'utf8'));
     }
@@ -140,6 +149,22 @@ test('HTTP + PostgreSQL real: login, escopo, concorrência e revogação de sess
     await pool.query(await readFile(path.join(__dirname, '../migrations/20261214_protecao_eventos_master.sql'), 'utf8'));
     const member = await login('member');
     const pending = await login('pending');
+    await t.test('preferências de congregação por conta e padrão retrocompatível', async () => {
+      const url = '/notificacoes/congregacoes';
+      const listar = token => request(url, { token });
+      const alterar = (id, ativo, token) => request(url + '/' + id, { token, method: 'PUT', body: { ativo } });
+      const opcoes = (origem, outra) => [{ id: a, nome: 'HTTP A', ativo: origem }, { id: b, nome: 'HTTP B', ativo: outra }];
+      assert.equal((await listar()).status, 401);
+      assert.equal((await listar(pending)).status, 403);
+      assert.deepEqual((await listar(member)).data, opcoes(true, false));
+      assert.equal((await alterar(b, true, member)).status, 204);
+      assert.equal((await alterar(a, false, member)).status, 204);
+      assert.deepEqual((await listar(member)).data, opcoes(false, true));
+      assert.deepEqual((await listar(token)).data, opcoes(true, false));
+      assert.equal((await alterar(b, 'true', member)).status, 400);
+      assert.equal((await alterar(999999, true, member)).status, 404);
+      assert.equal((await alterar(b, true, pending)).status, 403);
+    });
     const event = { titulo: 'HTTP concorrência', data_inicio: '2030-06-15', data_fim: '2030-06-15', horario: '19:00', congregacao_id: b };
     const create = token => request('/eventos', { method: 'POST', token, body: event });
     assert.equal((await create()).status, 401);
