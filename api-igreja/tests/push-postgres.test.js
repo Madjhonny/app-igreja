@@ -109,14 +109,15 @@ test('HTTP + PostgreSQL real: login, escopo, concorrência e revogação de sess
         if (match) { clearTimeout(timer); resolve(Number(match[1])); }
       });
     });
-    const request = async (route, { method = 'GET', token, body, origin, forwardedFor, timeoutMs = 5000 } = {}) => {
+    const request = async (route, { method = 'GET', token, body, origin, forwardedFor, timeoutMs = 5000, headers = {} } = {}) => {
       const response = await fetch(`http://127.0.0.1:${port}${route}`, {
-        method, headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        method, headers: { ...headers, ...(token ? { Authorization: `Bearer ${token}` } : {}),
           ...(body ? { 'Content-Type': 'application/json' } : {}), ...(origin ? { Origin: origin } : {}),
           ...(forwardedFor ? { 'X-Forwarded-For': forwardedFor } : {}) },
         body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(timeoutMs),
       });
-      return { status: response.status, data: await response.json(), cors: response.headers.get('access-control-allow-origin') };
+      return { status: response.status, data: response.status === 204 ? null : await response.json(),
+        cors: response.headers.get('access-control-allow-origin'), cookie: response.headers.get('set-cookie') };
     };
     const login = async name => {
       const result = await request('/login', { method: 'POST', body: { email: `${name}@example.test`, senha } });
@@ -133,6 +134,10 @@ test('HTTP + PostgreSQL real: login, escopo, concorrência e revogação de sess
     assert.equal((await request('/congregacoes', { origin: 'https://blocked.example.test' })).status, 403);
     assert.equal((await request('/login', { method: 'POST', body: { email: 'admin@example.test', senha: 'wrong' } })).status, 400);
     const token = await login('admin');
+    const legado = await pool.query(`INSERT INTO eventos
+      (titulo, data_inicio, data_fim, horario, congregacao_id)
+      VALUES ('Evento legado', '2031-02-01', '2031-02-01', '10:00', $1) RETURNING id`, [a]);
+    await pool.query(await readFile(path.join(__dirname, '../migrations/20261214_protecao_eventos_master.sql'), 'utf8'));
     const member = await login('member');
     const pending = await login('pending');
     const event = { titulo: 'HTTP concorrência', data_inicio: '2030-06-15', data_fim: '2030-06-15', horario: '19:00', congregacao_id: b };
@@ -154,6 +159,48 @@ test('HTTP + PostgreSQL real: login, escopo, concorrência e revogação de sess
     const masterId = await addUser('master', 'MASTER', 'APROVADO', '10000000004');
     const otherMasterId = await addUser('othermaster', 'MASTER', 'APROVADO', '10000000005');
     const master = await login('master');
+    await t.test('proteção do MASTER na Agenda e na Gestão de Datas', async () => {
+      const migracao = await readFile(path.join(__dirname, '../migrations/20261214_protecao_eventos_master.sql'), 'utf8');
+      await pool.query(migracao);
+      const antigo = await pool.query('SELECT protegido_master FROM eventos WHERE id = $1', [legado.rows[0].id]);
+      assert.deepEqual(antigo.rows, [{ protegido_master: false }]);
+      const outroAdminId = await addUser('outroadmin', 'ADMIN', 'APROVADO', '16000000001');
+      await pool.query('UPDATE usuarios SET congregacao_id = $1 WHERE id = $2', [b, outroAdminId]);
+      const secretaria = await login('admin');
+      const outraSecretaria = await login('outroadmin');
+      const outroMaster = await login('othermaster');
+      const comum = { ...event, titulo: 'Evento do MASTER', horario: '14:00', congregacao_id: a };
+      const criar = (token, body) => request('/eventos', { method: 'POST', token, body });
+      const criado = await criar(master, { ...comum, protegido_master: true });
+      assert.equal(criado.status, 201);
+      assert.equal(criado.data.evento.protegido_master, true);
+      const rota = '/eventos/' + criado.data.evento.id;
+      const editar = (token, protecao = {}) => request(rota, { method: 'PUT', token, body: { ...comum, ...protecao } });
+      const excluir = token => request(rota, { method: 'DELETE', token });
+      assert.equal((await criar(secretaria, { ...comum, protegido_master: true })).status, 403);
+      assert.equal((await criar(master, { ...comum, protegido_master: 'true' })).status, 400);
+      for (const conta of [secretaria, outraSecretaria, member]) {
+        assert.equal((await editar(conta)).status, 403);
+        assert.equal((await editar(conta, { protegido_master: false })).status, 403);
+        assert.equal((await excluir(conta)).status, 403);
+      }
+      assert.equal((await editar(outroMaster, { protegido_master: false })).status, 403);
+      assert.equal((await request('/gestao-datas', { method: 'GET', token: secretaria })).status, 403);
+      assert.equal((await request(rota, { token: member })).data.protegido_master, true);
+      const publica = await request('/publico/eventos?mes=6&ano=2030');
+      assert.ok(publica.data.some(item => item.id === criado.data.evento.id && item.protegido_master));
+      assert.equal((await editar(master)).data.evento.protegido_master, true);
+      assert.equal((await editar(master, { protegido_master: false })).data.evento.protegido_master, false);
+      assert.equal((await editar(secretaria)).status, 200);
+      assert.equal((await excluir(outraSecretaria)).status, 403);
+      assert.equal((await editar(master, { protegido_master: true })).data.evento.protegido_master, true);
+      assert.equal((await excluir(master)).status, 200);
+      const normal = await criar(master, comum);
+      assert.equal(normal.status, 201);
+      assert.equal(normal.data.evento.protegido_master, false);
+      assert.equal((await request('/eventos/' + normal.data.evento.id, { method: 'DELETE', token: secretaria })).status, 200);
+    });
+
     const draft = async (owner, title, date, hour, marker = 'NORMAL') => {
       await pool.query(`INSERT INTO gestao_datas_rascunho
         (master_id,titulo,data_inicio,data_fim,horario,congregacao_id,marcador,legenda)
@@ -504,7 +551,19 @@ test('HTTP + PostgreSQL real: login, escopo, concorrência e revogação de sess
       const publicado = await request('/gestao-datas/publicar', { token: master, method: 'POST', body: {} });
       assert.equal(publicado.status, 200);
       const agenda = await request('/publico/eventos?mes=1&ano=2032');
-      assert.deepEqual(agenda.data.filter(item => item.titulo === atividade.titulo).map(item => item.programacao), [programacao]);
+      const [eventoPublicado] = agenda.data.filter(item => item.titulo === atividade.titulo);
+      assert.deepEqual(eventoPublicado.programacao, programacao);
+      assert.equal(eventoPublicado.protegido_master, false);
+      const rotaPublicada = '/eventos/' + eventoPublicado.id;
+      const protegido = await request(rotaPublicada, {
+        method: 'PUT', token: master, body: { ...atividade, protegido_master: true },
+      });
+      assert.equal(protegido.status, 200);
+      assert.equal(protegido.data.evento.protegido_master, true);
+      const secretaria = await login('admin');
+      assert.equal((await request(rotaPublicada, { method: 'PUT', token: secretaria, body: atividade })).status, 403);
+      assert.equal((await request(rotaPublicada, { method: 'DELETE', token: secretaria })).status, 403);
+      assert.deepEqual((await request(rotaPublicada, { token: secretaria })).data.programacao, programacao);
     });
 
     await t.test('exclusão própria valida senha, transfere dados institucionais e revoga sessões', async () => {
@@ -526,7 +585,15 @@ test('HTTP + PostgreSQL real: login, escopo, concorrência e revogação de sess
         VALUES ($1,$2,'Resposta de terceiro',$3)`, [post, masterId, comentario]);
       const excluir = (token, body) => request('/conta', { token, method: 'DELETE', body });
       assert.equal((await excluir(undefined, { senha_atual: senha })).status, 401);
-      assert.equal((await excluir(tokenExclusao, { senha_atual: 'incorreta' })).status, 400);
+      const bloqueio = await pool.connect();
+      try {
+        await bloqueio.query('BEGIN');
+        await bloqueio.query('SELECT pg_advisory_xact_lock(414441, 0)');
+        assert.equal((await excluir(tokenExclusao, { senha_atual: 'incorreta' })).status, 400);
+      } finally {
+        await bloqueio.query('ROLLBACK');
+        bloqueio.release();
+      }
       assert.equal((await excluir(tokenExclusao, { senha_atual: senha })).status, 409);
       assert.equal((await excluir(tokenExclusao, { senha_atual: senha, master_destino_id: masterId, usuario_id: masterId })).status, 200);
       assert.equal((await request('/sessao', { token: segundoToken })).status, 401);
@@ -536,6 +603,46 @@ test('HTTP + PostgreSQL real: login, escopo, concorrência e revogação de sess
       assert.deepEqual(comentarios.map(c => c.texto), ['[Comentário removido]', 'Resposta de terceiro']);
       assert.equal((await excluir(auth(pendente), { senha_atual: senha })).status, 200);
       assert.equal((await request('/sessao', { token: master })).status, 200);
+    });
+
+    await t.test('sessão web exige cookie Secure HttpOnly e identificador correspondente', async () => {
+      const origin = 'https://test.example.test';
+      const loginWeb = { method: 'POST', headers: { 'X-Agenda-Web-Session': 'login' },
+        body: { email: 'master@example.test', senha, manter_conectado: true }, forwardedFor: '192.0.2.199' };
+      assert.equal((await request('/login', loginWeb)).status, 403);
+      const resultado = await request('/login', { ...loginWeb, origin });
+      assert.equal(resultado.status, 200);
+      assert.equal(Object.hasOwn(resultado.data, 'token'), false);
+      assert.match(resultado.cookie, /^__Host-agenda-session=/);
+      for (const atributo of ['HttpOnly', 'Secure', 'SameSite=Lax', 'Path=/', 'Max-Age=604800']) {
+        assert.ok(resultado.cookie.includes(atributo));
+      }
+      const cookie = resultado.cookie.split(';')[0];
+      const headers = { Cookie: cookie, 'X-Agenda-Web-Session': resultado.data.sessao_web };
+      assert.equal((await request('/sessao', { headers })).status, 200);
+      assert.equal((await request('/sessao', { headers: { Cookie: cookie } })).status, 401);
+      assert.equal((await request('/sessao', { headers: { 'X-Agenda-Web-Session': resultado.data.sessao_web } })).status, 401);
+      assert.equal((await request('/sessao', { token: cookie.slice(cookie.indexOf('=') + 1) })).status, 401);
+      assert.equal((await request('/sessao/web/sair', { method: 'POST', headers })).status, 403);
+      assert.equal((await request('/sessao/web/sair', { method: 'POST', headers, origin: 'https://blocked.example.test' })).status, 403);
+      const saiu = await request('/sessao/web/sair', { method: 'POST', headers, origin });
+      assert.equal(saiu.status, 204);
+      assert.match(saiu.cookie, /^__Host-agenda-session=;/);
+    });
+
+    await t.test('cadastro, recuperação e troca de senha rejeitam novas senhas acima de 72 bytes', async () => {
+      const longa = 'SenhaFicticia9' + 'á'.repeat(31);
+      assert.ok(longa.length < 72);
+      const casos = [
+        ['/cadastro', { senha: longa }, undefined],
+        ['/senha/redefinir', { email: 'master@example.test', codigo: '12345678', nova_senha: longa }, undefined],
+        ['/senha/alterar', { senha_atual: senha, nova_senha: longa }, master],
+      ];
+      for (const [rota, body, token] of casos) {
+        const resposta = await request(rota, { method: 'POST', body, token });
+        assert.equal(resposta.status, 400);
+        assert.match(resposta.data.erro, /72 bytes/);
+      }
     });
 
     await t.test('exclusões simultâneas preservam o último MASTER aprovado', async () => {

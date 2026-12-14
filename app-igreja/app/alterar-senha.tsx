@@ -3,6 +3,7 @@ import { ActivityIndicator, KeyboardAvoidingView, Platform, ScrollView, StyleShe
 import { router, Stack } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { authenticatedFetch, clearSession } from '@/services/session';
+import { mensagemSenha, senhaForte } from '@/services/senha';
 
 const verde = '#2A4B4C';
 const bege = '#F7F5EC';
@@ -18,9 +19,8 @@ export default function AlterarSenha() {
   const alterar = async () => {
     if (salvando) return;
     setErro('');
-    if (!senhaAtual || novaSenha.length < 10 || novaSenha.length > 128 ||
-        !/[A-Z]/.test(novaSenha) || !/[a-z]/.test(novaSenha) || !/\d/.test(novaSenha)) {
-      setErro('Informe a senha atual e uma nova senha de 10 a 128 caracteres com maiúscula, minúscula e número.');
+    if (!senhaAtual || !senhaForte(novaSenha)) {
+      setErro(!senhaAtual ? 'Informe a senha atual.' : mensagemSenha);
       return;
     }
     if (senhaAtual === novaSenha) {

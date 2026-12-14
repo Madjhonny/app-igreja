@@ -1,3 +1,4 @@
+import { ProtecaoEvento } from '@/components/protecao-evento';
 import { useAppDialog } from '@/components/app-dialog';
 import { CamposProgramacao } from '@/components/campos-programacao';
 import { CalendarioProgramacao } from '@/components/calendario-programacao';
@@ -72,12 +73,16 @@ function FormularioEditarEvento() {
   const { alert: mostrarDialogo } = useAppDialog();
   // Recebe os dados que vieram da tela de Agenda
   const params = useLocalSearchParams();
+  const [permissoes, setPermissoes] = useState<{ id: string; podeEditar: boolean; podeProteger: boolean; protegido: boolean }>();
+  const [protegido, setProtegido] = useState(false);
 
   const dataInicioOriginal = primeiroParametro(params.data_inicio);
   const dataFimOriginal = primeiroParametro(params.data_fim) || dataInicioOriginal;
   const horarioOriginal = primeiroParametro(params.horario);
   const eventoId = primeiroParametro(params.id);
   const temProgramacao = primeiroParametro(params.programacao) === 'sim';
+  const eventoAtual = permissoes?.id === eventoId ? permissoes : undefined;
+  const bloqueado = eventoAtual?.protegido && !eventoAtual.podeEditar;
   const [programacao, setProgramacao] = useState<DiaProgramado[]>([]);
   const [erroProgramacao, setErroProgramacao] = useState('');
   const [tentativaProgramacao, setTentativaProgramacao] = useState(0);
@@ -87,15 +92,24 @@ function FormularioEditarEvento() {
   const primeiroDia = programacao[0];
   const ultimoDia = programacao.at(-1);
   useEffect(() => {
-    if (!temProgramacao || !eventoId) return;
+    if (!eventoId) return;
     const controller = new AbortController();
     void authenticatedFetch('/eventos/' + encodeURIComponent(eventoId), { signal: controller.signal })
       .then(async resposta => {
         const dados = await resposta.json();
-        if (!resposta.ok || !Array.isArray(dados.programacao) || !dados.programacao.length) {
+        if (!resposta.ok || (temProgramacao && (!Array.isArray(dados.programacao) || !dados.programacao.length))) {
           throw new Error('Programação indisponível.');
         }
         if (!controller.signal.aborted) {
+          setPermissoes({
+            id: eventoId,
+            podeEditar: dados.pode_editar === true,
+            podeProteger: dados.pode_proteger === true,
+            protegido: dados.protegido_master === true,
+          });
+          setProtegido(dados.protegido_master === true);
+          setErroProgramacao('');
+          if (!temProgramacao) return;
           const inicio = dados.data_inicio.slice(0, 10);
           const fim = dados.data_fim.slice(0, 10);
           setProgramacao(dados.programacao);
@@ -103,7 +117,7 @@ function FormularioEditarEvento() {
           setDiasExcluidos(diasSemProgramacao(inicio, fim, dados.programacao));
         }
       }).catch(() => {
-        if (!controller.signal.aborted) setErroProgramacao('Não foi possível carregar a programação.');
+        if (!controller.signal.aborted) setErroProgramacao('Não foi possível carregar os dados do evento.');
       });
     return () => controller.abort();
   }, [eventoId, temProgramacao, tentativaProgramacao]);
@@ -227,6 +241,7 @@ function FormularioEditarEvento() {
           ...(primeiroDia ? { programacao } : {}),
           congregacao_id: Number(congregacaoId),
           legenda: primeiroParametro(params.legenda) || '',
+          ...(eventoAtual?.podeProteger && protegido !== eventoAtual.protegido ? { protegido_master: protegido } : {}),
           confirmar_conflito: confirmarConflito,
         })
       });
@@ -265,7 +280,7 @@ function FormularioEditarEvento() {
   };
 
   const excluirEvento = async () => {
-    if (!eventoId) return;
+    if (!eventoId || !eventoAtual?.podeEditar) return;
     setCarregando(true);
     try {
       const resposta = await authenticatedFetch(`/eventos/${encodeURIComponent(eventoId)}`, { method: 'DELETE' });
@@ -408,8 +423,14 @@ function FormularioEditarEvento() {
             <Text style={styles.selectArrow}>▼</Text>
           </TouchableOpacity>
 
-          {/* Botoes proporcionais: centralizados na Web, largura total no celular. */}
-          <View style={[styles.actionsContainer, Platform.OS === 'web' && styles.webActionsContainer]}>
+          {eventoAtual?.podeProteger && <ProtecaoEvento value={protegido} onChange={setProtegido} />}
+          {bloqueado && <Text>Este evento é gerenciado exclusivamente pelo MASTER.</Text>}
+          {!temProgramacao && erroProgramacao ? (
+            <TouchableOpacity onPress={() => setTentativaProgramacao(atual => atual + 1)}>
+              <Text>{erroProgramacao} Tentar novamente</Text>
+            </TouchableOpacity>
+          ) : null}
+          {eventoAtual?.podeEditar && <View style={[styles.actionsContainer, Platform.OS === 'web' && styles.webActionsContainer]}>
             <TouchableOpacity
               style={[styles.saveButton, carregando && styles.buttonDisabled]}
               onPress={() => void salvarEdicao()}
@@ -431,7 +452,7 @@ function FormularioEditarEvento() {
             >
               <Text style={styles.deleteButtonText}>EXCLUIR EVENTO</Text>
             </TouchableOpacity>
-          </View>
+          </View>}
         </View>
       </ScrollView>
 

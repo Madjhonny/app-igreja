@@ -65,6 +65,7 @@ try {
     '20261207_programacao_diaria.sql',
     '20261208_marcador_evento_publicado.sql',
     '20261209_exclusao_conta.sql',
+    '20261214_protecao_eventos_master.sql',
   ]) {
     const client = await pool.connect();
     try {
@@ -306,6 +307,7 @@ try {
   await login('Admin');
   await page.getByText('Novo Evento', { exact: true }).click();
   await page.getByPlaceholder('Ex: Congresso de Jovens').fill('Evento criado E2E');
+  assert.equal(await page.getByLabel('Proteger evento').count(), 0);
   await page.getByText('Selecione a data inicial e final', { exact: true }).click();
   await page.getByText('15', { exact: true }).last().click();
   await page.getByText('Confirmar', { exact: true }).click();
@@ -321,6 +323,41 @@ try {
 
   await login('Master');
   const armazenamentoMaster = await context.storageState();
+  await page.getByText('Novo Evento', { exact: true }).click();
+  await page.getByPlaceholder('Ex: Congresso de Jovens').fill('Evento protegido E2E');
+  await page.getByText('Selecionar congregação', { exact: true }).click();
+  await page.getByText('Sede E2E', { exact: true }).last().click();
+  await page.getByText('Selecione a data inicial e final', { exact: true }).click();
+  await page.getByText('16', { exact: true }).last().click();
+  await page.getByText('Confirmar', { exact: true }).click();
+  const protecao = page.getByLabel('Proteger evento');
+  await protecao.waitFor();
+  assert.equal(await protecao.isChecked(), false);
+  await protecao.click();
+  assert.equal(await protecao.isChecked(), true);
+  const criouProtegido = page.waitForResponse(res => res.url().endsWith('/eventos') && res.request().method() === 'POST');
+  await page.getByText('CRIAR EVENTO', { exact: true }).click();
+  assert.equal((await criouProtegido).status(), 201);
+  await page.getByRole('button', { name: 'OK', exact: true }).click();
+  await page.waitForURL('**/agenda');
+  const abrirProtegido = () => page.getByRole('button', { name: /Evento protegido E2E.*Evento protegido/ }).click();
+  const avisoProtecao = page.getByText(/Este evento é gerenciado exclusivamente pelo MASTER\./);
+  await abrirProtegido();
+  await avisoProtecao.waitFor();
+  await page.getByText('Editar', { exact: true }).click();
+  await protecao.waitFor();
+  assert.equal(await protecao.isChecked(), true);
+  await page.goto(origin + '/perfil');
+  await logout();
+  await login('Admin');
+  await abrirProtegido();
+  await avisoProtecao.waitFor();
+  assert.equal(await page.getByText('Editar', { exact: true }).count(), 0);
+  assert.equal(await page.getByText('Excluir', { exact: true }).count(), 0);
+  await page.goto(origin + '/perfil');
+  await logout();
+  await login('Master');
+  console.log('OK E2E: MASTER cria e visualiza a proteção, e o secretário vê o cadeado sem ações de edição ou exclusão.');
   await tab('Perfil');
   await page.getByText('Painel de Gestão', { exact: true }).click();
   await page.getByText('Gestão de Datas', { exact: true }).click();

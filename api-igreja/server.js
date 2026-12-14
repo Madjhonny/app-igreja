@@ -54,9 +54,15 @@ const cadastroLimiter = rateLimit({
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const CODIGO_RE = /^\d{8}$/;
+const senhaCabeNoBcrypt = senha => Buffer.byteLength(senha, 'utf8') <= 72;
+const erroLimiteSenha = { erro: 'A senha nova pode ter até 72 bytes. Letras com acento podem ocupar mais de um byte.' };
 const senhaSegura = senha => typeof senha === 'string' &&
-  senha.length >= 10 && senha.length <= 128 &&
+  senha.length >= 10 && senhaCabeNoBcrypt(senha) &&
   /[A-Z]/.test(senha) && /[a-z]/.test(senha) && /\d/.test(senha);
+
+const NOME_COOKIE_WEB = '__Host-agenda-session';
+const OPCOES_COOKIE_WEB = { httpOnly: true, secure: true, sameSite: 'lax', path: '/' };
+const origemWebPermitida = req => allowedOrigins.includes(req.headers.origin);
 const hashCodigoSenha = (id, codigo) =>
   crypto.createHmac('sha256', JWT_SECRET).update(`${id}:${codigo}`).digest('hex');
 const codigoCorreto = (hashEsperado, hashInformado) => {
@@ -274,6 +280,7 @@ app.post('/cadastro', cadastroLimiter, async (req, res) => {
     const email = typeof req.body.email === 'string' ? req.body.email.trim().toLowerCase() : '';
     const cpf = typeof req.body.cpf === 'string' ? req.body.cpf.replace(/\D/g, '') : '';
     const telefone = typeof req.body.telefone === 'string' ? req.body.telefone.replace(/\D/g, '') : '';
+    if (typeof senha === 'string' && !senhaCabeNoBcrypt(senha)) return res.status(400).json(erroLimiteSenha);
 
     if (!textoValido(nome_completo, 3, 120) || !EMAIL_RE.test(email) || email.length > 254 ||
         !textoValido(senha, 10, 128) || !/[A-Za-zÀ-ÿ]/.test(senha) || !/\d/.test(senha) ||
@@ -326,6 +333,8 @@ app.post('/cadastro', cadastroLimiter, async (req, res) => {
 // === ROTA DE LOGIN ===
 app.post('/login', loginLimiter, async (req, res) => {
   try {
+    const loginWeb = req.headers['x-agenda-web-session'] === 'login';
+    if (loginWeb && !origemWebPermitida(req)) return res.status(403).json({ erro: 'Origem da sessão inválida.' });
     const email = typeof req.body.email === 'string' ? req.body.email.trim().toLowerCase() : '';
     const { senha } = req.body;
     if (!EMAIL_RE.test(email) || email.length > 254 || typeof senha !== 'string' || !senha || senha.length > 128) {
@@ -351,6 +360,7 @@ app.post('/login', loginLimiter, async (req, res) => {
     }
 
     // 3. Se tudo estiver certo, gera o Token
+    const webSid = loginWeb ? crypto.randomUUID() : null;
     const token = jwt.sign(
       { 
         id: usuario.id, 
@@ -358,15 +368,22 @@ app.post('/login', loginLimiter, async (req, res) => {
         status_conta: usuario.status_conta,
         congregacao_id: usuario.congregacao_id,
         token_version: Number(usuario.token_version || 0),
+        ...(webSid ? { web_sid: webSid } : {}),
       }, 
       JWT_SECRET, 
       { expiresIn: '7d' }
     );
 
-    // 4. Devolve o Token e os dados completos para o aplicativo
+    if (loginWeb) {
+      res.cookie(NOME_COOKIE_WEB, token, {
+        ...OPCOES_COOKIE_WEB,
+        ...(req.body.manter_conectado === true ? { maxAge: 7 * 24 * 60 * 60 * 1000 } : {}),
+      });
+    }
+    res.set?.('Cache-Control', 'no-store');
     res.json({ 
       mensagem: 'Login realizado com sucesso!', 
-      token: token,
+      ...(webSid ? { sessao_web: webSid } : { token }),
       usuario: {
         id: usuario.id,
         nome_completo: usuario.nome_completo,
@@ -394,10 +411,19 @@ app.post('/login', loginLimiter, async (req, res) => {
 const verificarToken = async (req, res, next) => {
   const authHeader = req.headers['authorization'];
   const match = typeof authHeader === 'string' && /^Bearer ([^\s]+)$/i.exec(authHeader);
-  if (!match) return res.status(401).json({ erro: 'Sessão inválida. Faça login novamente.' });
+  const webSid = req.headers['x-agenda-web-session'];
+  const cookie = !authHeader && typeof webSid === 'string' &&
+    /(?:^|;\s*)__Host-agenda-session=([A-Za-z0-9_.-]+)(?:;|$)/.exec(req.headers.cookie || '')?.[1];
+  const credencial = match?.[1] || cookie;
+  res.set?.('Cache-Control', 'no-store');
+  if (!credencial) return res.status(401).json({ erro: 'Sessão inválida. Faça login novamente.' });
+  if (cookie && !['GET', 'HEAD', 'OPTIONS'].includes(req.method) && !origemWebPermitida(req)) {
+    return res.status(403).json({ erro: 'Origem da sessão inválida.' });
+  }
   let decodificado;
   try {
-    decodificado = jwt.verify(match[1], JWT_SECRET, { algorithms: ['HS256'] });
+    decodificado = jwt.verify(credencial, JWT_SECRET, { algorithms: ['HS256'] });
+    if (cookie ? decodificado?.web_sid !== webSid : !!decodificado?.web_sid) throw new Error('Sessão incompatível.');
     if (!decodificado || !Number.isSafeInteger(decodificado.id) || decodificado.id <= 0) throw new Error('Identidade inválida');
   } catch {
     return res.status(401).json({ erro: 'Token inválido ou expirado. Faça login novamente.' });
@@ -501,6 +527,12 @@ app.get('/conta/exclusao', verificarToken, async (req, res) => {
   }
 });
 
+app.post('/sessao/web/sair', verificarToken, (req, res) => {
+  if (req.headers.authorization) return res.status(400).json({ erro: 'Sessão web necessária.' });
+  res.clearCookie(NOME_COOKIE_WEB, OPCOES_COOKIE_WEB);
+  return res.status(204).end();
+});
+
 app.delete('/conta', verificarToken, excluirContaLimiter, async (req, res) => {
   const { senha_atual: senha, master_destino_id: destino } = req.body ?? {};
   const id = req.usuario.id;
@@ -511,18 +543,23 @@ app.delete('/conta', verificarToken, excluirContaLimiter, async (req, res) => {
   let client;
   let concluido = false;
   try {
+    const { rows: [credencial] } = await pool.query(
+      'SELECT senha_hash, token_version FROM usuarios WHERE id = $1', [id]);
+    if (!credencial || Number(credencial.token_version) !== Number(req.usuario.token_version)) {
+      return res.status(401).json({ erro: 'Sessão inválida. Entre novamente.' });
+    }
+    if (!await bcrypt.compare(senha, credencial.senha_hash)) {
+      return res.status(400).json({ erro: 'A senha atual está incorreta.' });
+    }
     client = await pool.connect();
     await client.query('BEGIN');
     await bloquearPlanejamento(client);
     await client.query('SELECT pg_advisory_xact_lock($1, $2)', [414442, 0]);
     const conta = (await client.query(`SELECT senha_hash, token_version, nivel_acesso, status_conta
       FROM usuarios WHERE id = $1 FOR UPDATE`, [id])).rows[0];
-    if (!conta || Number(conta.token_version) !== Number(req.usuario.token_version) ||
+    if (!conta || conta.senha_hash !== credencial.senha_hash || Number(conta.token_version) !== Number(req.usuario.token_version) ||
         !['APROVADO', 'PENDENTE'].includes(conta.status_conta)) {
       return res.status(401).json({ erro: 'Sessão inválida. Entre novamente.' });
-    }
-    if (!await bcrypt.compare(senha, conta.senha_hash)) {
-      return res.status(400).json({ erro: 'A senha atual está incorreta.' });
     }
     if (conta.nivel_acesso === 'MASTER' && conta.status_conta === 'APROVADO') {
       const outro = await client.query(`SELECT id FROM usuarios
@@ -556,6 +593,7 @@ app.delete('/conta', verificarToken, excluirContaLimiter, async (req, res) => {
     await client.query('DELETE FROM usuarios WHERE id = $1', [id]);
     await client.query('COMMIT');
     concluido = true;
+    if (!req.headers.authorization) res.clearCookie(NOME_COOKIE_WEB, OPCOES_COOKIE_WEB);
     if (profileMedia) for (const foto of fotos.rows) {
       void profileMedia.cleanup(foto.public_id).catch(() => console.warn('Foto pendente de limpeza.'));
     }
@@ -623,6 +661,7 @@ app.post('/senha/solicitar-recuperacao', solicitarSenhaLimiter, async (req, res)
 app.post('/senha/redefinir', redefinirSenhaLimiter, async (req, res) => {
   const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
   const { codigo, nova_senha } = req.body || {};
+  if (typeof nova_senha === 'string' && !senhaCabeNoBcrypt(nova_senha)) return res.status(400).json(erroLimiteSenha);
   if (!EMAIL_RE.test(email) || email.length > 254 || typeof codigo !== 'string' ||
       !CODIGO_RE.test(codigo) || !senhaSegura(nova_senha)) {
     return res.status(400).json({ erro: 'Informe e-mail, código de 8 dígitos e nova senha com 10 caracteres, maiúscula, minúscula e número.' });
@@ -673,6 +712,7 @@ app.post('/senha/redefinir', redefinirSenhaLimiter, async (req, res) => {
 
 app.post('/senha/alterar', verificarToken, alterarSenhaLimiter, async (req, res) => {
   const { senha_atual, nova_senha } = req.body || {};
+  if (typeof nova_senha === 'string' && !senhaCabeNoBcrypt(nova_senha)) return res.status(400).json(erroLimiteSenha);
   if (typeof senha_atual !== 'string' || !senha_atual || senha_atual.length > 128 || !senhaSegura(nova_senha)) {
     return res.status(400).json({ erro: 'Informe a senha atual e uma nova senha com ao menos 10 caracteres, maiúscula, minúscula e número.' });
   }
@@ -762,6 +802,7 @@ app.get('/publico/eventos', async (req, res) => {
         e.duracao_minutos,
         e.congregacao_id,
         e.legenda,
+        e.protegido_master,
         c.nome AS congregacao,
         ${colunaProgramacao('evento', 'e.id')}
       FROM eventos e
@@ -842,10 +883,20 @@ app.get('/eventos/:id', verificarToken, async (req, res) => {
   const { id } = req.params;
   if (!idValido(id)) return res.status(400).json({ erro: 'Evento inválido.' });
   try {
-    const resultado = await pool.query(`SELECT e.id, e.data_inicio::text, e.data_fim::text, ${colunaProgramacao('evento', 'e.id')}
+    const resultado = await pool.query(`SELECT e.id, e.data_inicio::text, e.data_fim::text, e.congregacao_id,
+      e.protegido_master, e.criado_por_usuario_id, ${colunaProgramacao('evento', 'e.id')}
       FROM eventos e WHERE e.id = $1`, [id]);
     if (!resultado.rowCount) return res.status(404).json({ erro: 'Evento não encontrado.' });
-    return res.json(resultado.rows[0]);
+    const { criado_por_usuario_id, congregacao_id, ...evento } = resultado.rows[0];
+    const aprovado = req.usuario.status_conta === 'APROVADO';
+    const master = aprovado && req.usuario.nivel_acesso === 'MASTER';
+    const adminDaCongregacao = aprovado && req.usuario.nivel_acesso === 'ADMIN' &&
+      Number(congregacao_id) === Number(req.usuario.congregacao_id);
+    return res.json({
+      ...evento,
+      pode_editar: master || (adminDaCongregacao && !evento.protegido_master),
+      pode_proteger: master && String(criado_por_usuario_id) === String(req.usuario.id),
+    });
   } catch {
     return res.status(500).json({ erro: 'Não foi possível consultar a programação.' });
   }
@@ -857,6 +908,12 @@ app.post('/eventos', verificarToken, somenteGestores, async (req, res) => {
   try {
     const { titulo, data_inicio, data_fim, horario, congregacao_id, legenda } = req.body;
     const { id: usuario_id, nivel_acesso, congregacao_id: congregacaoAdmin } = req.usuario;
+
+    const { protegido_master } = req.body;
+    if (Object.hasOwn(req.body, 'protegido_master')) {
+      if (nivel_acesso !== 'MASTER') return res.status(403).json({ erro: 'Somente o MASTER pode definir a proteção.' });
+      if (typeof protegido_master !== 'boolean') return res.status(400).json({ erro: 'Proteção inválida.' });
+    }
 
     const erroValidacao = validarEvento(req.body);
     if (erroValidacao) return res.status(400).json({ erro: erroValidacao });
@@ -896,12 +953,12 @@ app.post('/eventos', verificarToken, somenteGestores, async (req, res) => {
     }
 
     const resultado = await client.query(`
-      INSERT INTO eventos (titulo, data_inicio, data_fim, horario, duracao_minutos, congregacao_id, criado_por_usuario_id, legenda)
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+      INSERT INTO eventos (titulo, data_inicio, data_fim, horario, duracao_minutos, congregacao_id, criado_por_usuario_id, legenda, protegido_master)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
       RETURNING *;
     `, [
       eventoNovo.titulo, data_inicio, data_fim, eventoNovo.horario, duracao,
-      Number(congregacaoFinal), usuario_id, legenda?.trim() || null,
+      Number(congregacaoFinal), usuario_id, legenda?.trim() || null, protegido_master ?? false,
     ]);
 
     await enqueuePush(client, [congregacaoFinal]);
@@ -933,6 +990,12 @@ app.put('/eventos/:id', verificarToken, somenteGestores, async (req, res) => {
     const { nivel_acesso, congregacao_id: congregacaoAdmin } = req.usuario;
 
     if (!idValido(eventoId)) return res.status(400).json({ erro: 'Evento inválido.' });
+    const alterarProtecao = Object.hasOwn(req.body, 'protegido_master');
+    const { protegido_master } = req.body;
+    if (alterarProtecao) {
+      if (nivel_acesso !== 'MASTER') return res.status(403).json({ erro: 'Somente o MASTER pode definir a proteção.' });
+      if (typeof protegido_master !== 'boolean') return res.status(400).json({ erro: 'Proteção inválida.' });
+    }
     if (Object.hasOwn(req.body, 'programacao')) {
       try {
         programacao = validarProgramacao(data_inicio, data_fim, req.body.programacao, { permitirLacunas: true });
@@ -968,6 +1031,15 @@ app.put('/eventos/:id', verificarToken, somenteGestores, async (req, res) => {
     }
 
     const eventoAtual = eventoRes.rows[0];
+    if ((eventoAtual.protegido_master && nivel_acesso !== 'MASTER') ||
+        (alterarProtecao && String(eventoAtual.criado_por_usuario_id) !== String(req.usuario.id))) {
+      await client.query('ROLLBACK');
+      transacaoAberta = false;
+      const erro = nivel_acesso === 'MASTER'
+        ? 'Somente o MASTER que criou o evento pode definir sua proteção.'
+        : 'Este evento é gerenciado exclusivamente pelo MASTER.';
+      return res.status(403).json({ erro });
+    }
     if (nivel_acesso === 'ADMIN' && Number(eventoAtual.congregacao_id) !== Number(congregacaoAdmin)) {
       await client.query('ROLLBACK');
       transacaoAberta = false;
@@ -1005,12 +1077,13 @@ app.put('/eventos/:id', verificarToken, somenteGestores, async (req, res) => {
     const resultado = await client.query(`
       UPDATE eventos
       SET titulo = $1, data_inicio = $2, data_fim = $3, horario = $4,
-          congregacao_id = $5, legenda = $6, duracao_minutos = $7
+          congregacao_id = $5, legenda = $6, duracao_minutos = $7,
+          protegido_master = COALESCE($9, protegido_master)
       WHERE id = $8
       RETURNING *;
     `, [
       eventoEditado.titulo, data_inicio, data_fim, eventoEditado.horario,
-      Number(congregacaoFinal), legenda?.trim() || null, duracao, eventoId,
+      Number(congregacaoFinal), legenda?.trim() || null, duracao, eventoId, protegido_master ?? null,
     ]);
 
     if (programacao) {
@@ -1050,7 +1123,12 @@ app.delete('/eventos/:id', verificarToken, somenteGestores, async (req, res) => 
       return res.status(403).json({ erro: "Você não tem permissão para excluir eventos de outra congregação." });
     }
 
-    await pool.query('DELETE FROM eventos WHERE id = $1', [eventoId]);
+    const excluido = await pool.query(`DELETE FROM eventos WHERE id = $1 AND
+      ($2 = 'MASTER' OR (congregacao_id = $3 AND NOT protegido_master))`,
+      [eventoId, nivel_acesso, congregacaoAdmin ?? null]);
+    if (!excluido.rowCount) {
+      return res.status(403).json({ erro: 'Você não tem permissão para excluir este evento.' });
+    }
     res.json({ mensagem: "Evento excluído com sucesso!" });
   } catch (erro) {
     console.error("Erro ao excluir evento:", erro);

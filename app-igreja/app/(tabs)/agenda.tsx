@@ -797,7 +797,8 @@ export default function TelaAgenda() {
     if (excluindoEvento) return;
 
     // Segurança adicional na interface.
-    if (!usuario || !canManage(usuario)) {
+    if (!usuario || !canManage(usuario) ||
+        (eventoSelecionado?.protegido_master && usuario.nivel_acesso !== 'MASTER')) {
       setErroExclusao(
         'Você não possui permissão para excluir eventos.'
       );
@@ -1382,7 +1383,7 @@ export default function TelaAgenda() {
                     <TouchableOpacity
                       key={evento.id}
                       accessibilityRole="button"
-                      accessibilityLabel={`${evento.titulo}. ${periodoExibicao}. ${evento.congregacao || 'Geral'}`}
+                      accessibilityLabel={`${evento.titulo}. ${evento.protegido_master ? 'Evento protegido. ' : ''}${periodoExibicao}. ${evento.congregacao || 'Geral'}`}
                       testID={`agenda-evento-${evento.id}`}
                       style={
                         [styles.eventCard, webDuasColunas && styles.eventCardWeb]
@@ -1422,9 +1423,8 @@ export default function TelaAgenda() {
                               [styles.eventCardTitle, webDuasColunas && styles.eventCardTitleWeb]
                             }
                           >
-                            {
-                              evento.titulo
-                            }
+                            {evento.protegido_master && <Ionicons name="lock-closed-outline" size={14} />}
+                            {evento.protegido_master ? ' ' : ''}{evento.titulo}
                           </Text>
 
                           {eventoMultidias && (
@@ -1878,6 +1878,12 @@ export default function TelaAgenda() {
                     eventoSelecionado?.titulo
                   }
                 </Text>
+                {eventoSelecionado?.protegido_master && (
+                  <Text style={styles.modalInfoText}>
+                    <Ionicons name="lock-closed-outline" size={15} />{' '}
+                    Este evento é gerenciado exclusivamente pelo MASTER.
+                  </Text>
+                )}
 
                 <View
                   style={
@@ -2046,6 +2052,7 @@ export default function TelaAgenda() {
                     'MASTER' ||
                     (usuario.nivel_acesso ===
                       'ADMIN' &&
+                      !eventoSelecionado?.protegido_master &&
                       usuario.congregacao_id ===
                         eventoSelecionado?.congregacao_id)) && (
                     <View

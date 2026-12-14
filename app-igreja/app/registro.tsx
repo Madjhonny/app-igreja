@@ -1,5 +1,6 @@
 import { useAppDialog } from '@/components/app-dialog';
-import { apiFetch, saveSession } from '@/services/session';
+import { apiFetch, iniciarSessao } from '@/services/session';
+import { senhaForte, mensagemSenha } from '@/services/senha';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { StyleSheet, Text, View, TextInput, TouchableOpacity, ScrollView, ActivityIndicator, Modal, FlatList, Image, KeyboardAvoidingView, Platform } from 'react-native';
 import type { TextInputInstance } from 'react-native';
@@ -166,9 +167,9 @@ export default function TelaRegistro() {
       setErroSenha('As senhas não coincidem.');
       return mostrarDialogo('Erro', 'As senhas não coincidem. Verifique a digitação.');
     }
-    if (senha.length < 10 || !/[a-z]/.test(senha) || !/[A-Z]/.test(senha) || !/\d/.test(senha)) {
-      setErroSenha('Use ao menos 10 caracteres, com maiúscula, minúscula e número.');
-      return mostrarDialogo('Senha fraca', 'Use ao menos 10 caracteres, com maiúscula, minúscula e número.');
+    if (!senhaForte(senha)) {
+      setErroSenha(mensagemSenha);
+      return mostrarDialogo('Senha inválida', mensagemSenha);
     }
 
     setCarregando(true);
@@ -213,27 +214,16 @@ export default function TelaRegistro() {
     setErroAcessoConvidado('');
     setAutenticandoConvidado(true);
     try {
-      const resposta = await apiFetch('/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: email.trim().toLowerCase(), senha }),
-      });
-      const dados = await resposta.json().catch(() => null);
-      const sessaoValida = resposta.ok
-        && typeof dados?.token === 'string'
-        && dados.token.length > 0
-        && Number.isSafeInteger(dados?.usuario?.id);
-
-      if (!sessaoValida) {
+      const sessao = await iniciarSessao(email.trim().toLowerCase(), senha, false);
+      if (!sessao.ok) {
         setErroAcessoConvidado(
-          dados?.erro
-            ? `${dados.erro} Você também pode entrar manualmente.`
+          sessao.erro
+            ? `${sessao.erro} Você também pode entrar manualmente.`
             : 'Não foi possível acessar como convidado. Entre manualmente para continuar.',
         );
         return;
       }
 
-      await saveSession(dados.token, dados.usuario, false);
       setSenha('');
       setConfirmarSenha('');
       router.replace('/(tabs)/agenda');
