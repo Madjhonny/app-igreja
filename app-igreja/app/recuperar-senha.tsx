@@ -3,11 +3,10 @@ import { ActivityIndicator, KeyboardAvoidingView, Platform, ScrollView, StyleShe
 import { router, Stack, useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { apiFetch, clearSession } from '@/services/session';
+import { mensagemSenha, senhaForte } from '@/services/senha';
 
 const verde = '#2A4B4C';
 const fundo = '#F7F5EC';
-const senhaForte = (valor: string) => valor.length >= 10 && valor.length <= 128 &&
-  /[a-z]/.test(valor) && /[A-Z]/.test(valor) && /\d/.test(valor);
 
 export default function RecuperarSenha() {
   const params = useLocalSearchParams<{ email?: string }>();
@@ -56,7 +55,7 @@ export default function RecuperarSenha() {
       return;
     }
     if (!senhaForte(novaSenha)) {
-      setErro('Use 10 a 128 caracteres, com letra maiúscula, minúscula e número.');
+      setErro(mensagemSenha);
       return;
     }
     if (novaSenha !== confirmacao) {

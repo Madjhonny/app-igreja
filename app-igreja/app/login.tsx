@@ -16,13 +16,12 @@ import {
 import type { TextInputInstance } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import {
-  apiFetch,
   clearSession,
   enterGuestMode,
   getSessionToken,
   isGuestMode,
   refreshSession,
-  saveSession,
+  iniciarSessao,
   shouldKeepSignedIn,
 } from '@/services/session';
 import { Ionicons } from '@expo/vector-icons';
@@ -130,30 +129,12 @@ export default function TelaLogin() {
     setCarregando(true);
 
     try {
-      const resposta = await apiFetch('/login', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          email: email.trim().toLowerCase(),
-          senha,
-        }),
-      });
-
-      const dados = await resposta.json();
-
-      if (resposta.ok) {
-        await saveSession(
-          dados.token,
-          dados.usuario,
-          manterConectado
-        );
-
+      const sessao = await iniciarSessao(email.trim().toLowerCase(), senha, manterConectado);
+      if (sessao.ok) {
         router.replace('/(tabs)/agenda');
       } else {
         setMensagem(
-          dados.erro || 'Falha ao fazer login.'
+          sessao.erro || 'Falha ao fazer login.'
         );
       }
     } catch {

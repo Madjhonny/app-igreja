@@ -9,7 +9,13 @@ import { pushOfferKey } from './push-onboarding';
 
 const DEFAULT_API_URL = 'https://app-igreja-eks0.onrender.com';
 
-export const API_URL = (process.env.EXPO_PUBLIC_API_URL || DEFAULT_API_URL).replace(/\/$/, '');
+const configuredApi = (process.env.EXPO_PUBLIC_API_URL || DEFAULT_API_URL).replace(/\/$/, '');
+const sessaoWebPorCookie = Platform.OS === 'web' &&
+  (configuredApi === DEFAULT_API_URL || process.env.EXPO_PUBLIC_WEB_COOKIE_SESSIONS === 'true');
+const CABECALHO_SESSAO_WEB = 'X-Agenda-Web-Session';
+export const API_URL = sessaoWebPorCookie
+  ? (typeof window === 'undefined' ? '/api' : window.location.origin + '/api')
+  : configuredApi;
 const publicCache = createPublicCache(API_URL, fetchWithResilience);
 export const clientMonitor = createClientMonitor(Platform.OS, async report => {
   const controller = new AbortController();
@@ -33,6 +39,7 @@ export type SessionUser = {
 type SessionEvent = { user: SessionUser | null; reason?: string };
 const listeners = new Set<(event: SessionEvent) => void>();
 const TOKEN_KEY = 'userToken';
+const WEB_SESSION_KEY = 'agendaWebSession';
 const USER_KEY = 'userData';
 const KEEP_KEY = 'manterConectado';
 const GUEST_KEY = 'guestMode';
@@ -52,7 +59,11 @@ function usuarioPersistivel(user: SessionUser) {
 }
 
 export async function getSessionToken() {
-  if (Platform.OS === 'web') return AsyncStorage.getItem(TOKEN_KEY);
+  if (Platform.OS === 'web') {
+    if (!sessaoWebPorCookie) return AsyncStorage.getItem(TOKEN_KEY);
+    if (await AsyncStorage.getItem(TOKEN_KEY)) await AsyncStorage.removeItem(TOKEN_KEY);
+    return AsyncStorage.getItem(WEB_SESSION_KEY);
+  }
   const secureToken = await SecureStore.getItemAsync(TOKEN_KEY);
   if (secureToken) return secureToken;
 
@@ -82,7 +93,14 @@ export async function enterGuestMode() {
 
 export async function saveSession(token: string, user: SessionUser, keepSignedIn: boolean) {
   publicCache.clear();
-  if (Platform.OS === 'web') await AsyncStorage.setItem(TOKEN_KEY, token);
+  if (sessaoWebPorCookie) {
+    // Só o identificador antifalsificação é armazenado em JavaScript.
+    if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(token)) {
+      throw new Error('Resposta de sessão web inválida.');
+    }
+    await AsyncStorage.removeItem(TOKEN_KEY);
+    await AsyncStorage.setItem(WEB_SESSION_KEY, token);
+  } else if (Platform.OS === 'web') await AsyncStorage.setItem(TOKEN_KEY, token);
   else {
     await SecureStore.setItemAsync(TOKEN_KEY, token);
     await AsyncStorage.removeItem(TOKEN_KEY);
@@ -104,12 +122,21 @@ export function apiUrl(pathOrUrl: string) {
 
 export async function clearSession(expectedToken?: string, reason?: string, contaExcluida?: number) {
   if (expectedToken && await getSessionToken() !== expectedToken) return;
+  if (sessaoWebPorCookie && contaExcluida == null) {
+    const identificador = expectedToken ?? await getSessionToken();
+    if (identificador) {
+      await fetchWithResilience(apiUrl('/sessao/web/sair'), {
+        method: 'POST', credentials: 'same-origin', headers: { [CABECALHO_SESSAO_WEB]: identificador },
+      }).catch(() => undefined);
+      if (await getSessionToken() !== identificador) return;
+    }
+  }
   if (contaExcluida == null) await pushPreference.disable(API_URL).catch(() => false);
   else await pushPreference.forget(contaExcluida).catch(() => undefined);
   if (expectedToken && await getSessionToken() !== expectedToken) return;
   publicCache.clear();
   if (Platform.OS !== 'web') await SecureStore.deleteItemAsync(TOKEN_KEY);
-  await AsyncStorage.multiRemove([TOKEN_KEY, USER_KEY, KEEP_KEY, GUEST_KEY,
+  await AsyncStorage.multiRemove([TOKEN_KEY, WEB_SESSION_KEY, USER_KEY, KEEP_KEY, GUEST_KEY,
     ...(contaExcluida == null ? [] : [pushOfferKey(API_URL, contaExcluida)])]);
   emit({ user: null, reason });
 }
@@ -128,6 +155,12 @@ export async function apiFetch(pathOrUrl: string, init?: RequestInit): Promise<R
   const authorization = new Headers(init?.headers).get('Authorization');
   const sentToken = authorization?.match(/^Bearer (\S+)$/i)?.[1];
   const firstParty = url.startsWith(`${API_URL}/`);
+  if (firstParty && sessaoWebPorCookie) {
+    const headers = new Headers(init?.headers);
+    headers.delete('Authorization');
+    if (sentToken) headers.set(CABECALHO_SESSAO_WEB, sentToken);
+    init = { ...init, headers, credentials: 'same-origin' };
+  }
   let response: Response;
   try {
     response = await publicCache.request(url, init);
@@ -157,6 +190,24 @@ export async function apiFetch(pathOrUrl: string, init?: RequestInit): Promise<R
     }
   }
   return response;
+}
+
+export async function iniciarSessao(email: string, senha: string, manterConectado: boolean) {
+  const resposta = await apiFetch('/login', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(sessaoWebPorCookie ? { [CABECALHO_SESSAO_WEB]: 'login' } : {}),
+    },
+    body: JSON.stringify({ email, senha, manter_conectado: manterConectado }),
+  });
+  const dados = await resposta.json().catch(() => null);
+  const token = sessaoWebPorCookie ? dados?.sessao_web : dados?.token;
+  if (!resposta.ok || typeof token !== 'string' || !token || !Number.isSafeInteger(dados?.usuario?.id)) {
+    return { ok: false as const, erro: dados?.erro as string | undefined };
+  }
+  await saveSession(token, dados.usuario, manterConectado);
+  return { ok: true as const };
 }
 
 export async function authenticatedFetch(pathOrUrl: string, init?: RequestInit): Promise<Response> {

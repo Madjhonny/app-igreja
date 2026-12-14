@@ -48,6 +48,7 @@ test('HTTP + PostgreSQL real: interesses privados', {
             '20261207_programacao_diaria.sql',
             '20261208_marcador_evento_publicado.sql',
             '20261209_exclusao_conta.sql',
+            '20261214_protecao_eventos_master.sql',
         ]) {
             const sql = await readFile(
                 path.join(__dirname, '../migrations', filename),

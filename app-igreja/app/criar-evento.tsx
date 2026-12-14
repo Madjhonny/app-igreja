@@ -1,3 +1,4 @@
+import { ProtecaoEvento } from '@/components/protecao-evento';
 import { useAppDialog } from '@/components/app-dialog';
 import { useSessionUser } from '@/hooks/use-session-user';
 import { apiFetch, authenticatedFetch, refreshSession } from '@/services/session';
@@ -13,6 +14,7 @@ export default function TelaCriarEvento() {
   const [congregacoes, setCongregacoes] = useState<any[]>([]);
   
   const [titulo, setTitulo] = useState('');
+  const [protegido, setProtegido] = useState(false);
   const [congregacaoId, setCongregacaoId] = useState('');
   const [congregacaoNomeAdmin, setCongregacaoNomeAdmin] = useState('');
   const [legenda, setLegenda] = useState('');
@@ -120,6 +122,7 @@ export default function TelaCriarEvento() {
           data_inicio: dataInicio,
           data_fim: dataFim || dataInicio,
           horario,
+          ...(usuario?.nivel_acesso === 'MASTER' ? { protegido_master: protegido } : {}),
           confirmar_conflito: confirmarConflito,
         })
       });
@@ -217,6 +220,10 @@ export default function TelaCriarEvento() {
           multiline 
           numberOfLines={4} 
         />
+
+        {usuario?.nivel_acesso === 'MASTER' && (
+          <ProtecaoEvento value={protegido} onChange={setProtegido} />
+        )}
 
         <TouchableOpacity style={[styles.postButton, carregando && styles.buttonDisabled]} onPress={() => void criarEvento()} disabled={carregando}>
           {carregando ? <ActivityIndicator color="#F7F5EC" /> : <Text style={styles.postButtonText}>CRIAR EVENTO</Text>}
