@@ -179,11 +179,34 @@ test('HTTP + PostgreSQL real: login, escopo, concorrência e revogação de sess
     assert.equal((await request('/sessao', { token })).status, 200);
     await pool.query('UPDATE usuarios SET token_version=token_version+1 WHERE id=$1', [admin]);
     assert.equal((await request('/sessao', { token })).status, 401);
-    assert.equal((await request('/sessao', { token: await login('admin') })).status, 200);
+    const adminAtual = await login('admin');
+    assert.equal((await request('/sessao', { token: adminAtual })).status, 200);
 
     const masterId = await addUser('master', 'MASTER', 'APROVADO', '10000000004');
     const otherMasterId = await addUser('othermaster', 'MASTER', 'APROVADO', '10000000005');
     const master = await login('master');
+    await t.test('exclusão administrativa protege gestores e permite novo cadastro com mesmo email e CPF', async () => {
+      const id = await addUser('remover', 'MEMBRO', 'BLOQUEADO', '10000009990');
+      const remover = (alvo, autor, password = senha) => request('/usuarios/' + alvo, {
+        method: 'DELETE', token: autor, body: { senha_atual: password },
+      });
+      assert.equal((await remover(id, token)).status, 401);
+      assert.equal((await remover(id, adminAtual)).status, 403);
+      assert.equal((await remover(id, member)).status, 403);
+      assert.equal((await remover(masterId, master)).status, 403);
+      assert.equal((await remover(otherMasterId, master)).status, 403);
+      assert.equal((await remover(id, master, 'errada')).status, 400);
+      const cadastrar = () => request('/cadastro', { method: 'POST', body: {
+        nome_completo: 'Novo cadastro', email: 'Remover@example.test', cpf: '10000009990',
+        senha, telefone: '11900000000', congregacao_id: a,
+      } });
+      assert.equal((await cadastrar()).status, 409);
+      assert.equal((await remover(id, master)).status, 200);
+      const novo = await cadastrar();
+      assert.equal(novo.status, 201);
+      assert.notEqual(novo.data.usuario.id, id);
+      assert.equal(novo.data.usuario.status_conta, 'PENDENTE');
+    });
     await t.test('proteção do MASTER na Agenda e na Gestão de Datas', async () => {
       const migracao = await readFile(path.join(__dirname, '../migrations/20261214_protecao_eventos_master.sql'), 'utf8');
       await pool.query(migracao);
