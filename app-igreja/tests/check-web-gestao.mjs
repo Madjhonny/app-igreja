@@ -9,7 +9,6 @@ try {
   const button = name => page.getByRole('button', { name, exact: true });
   await page.route('**/*', route => {
     const url = new URL(route.request().url());
-    if (url.pathname === '/downloads/android.json') return route.fulfill({ json: { version: '1.8.0' } });
     if (url.href === 'https://github.com/Madjhonny/app-igreja/releases/download/v1.8.0/agenda-adp.apk') {
       return route.fulfill({ body: 'teste', headers: { 'Content-Disposition': 'attachment; filename=agenda-adp.apk' } });
     }
