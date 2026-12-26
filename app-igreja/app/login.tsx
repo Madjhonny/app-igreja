@@ -25,6 +25,7 @@ import {
   shouldKeepSignedIn,
 } from '@/services/session';
 import { Ionicons } from '@expo/vector-icons';
+import DownloadAndroid from '@/components/download-android';
 
 // Paleta visual da Agenda ADP
 const cores = {
@@ -487,6 +488,7 @@ export default function TelaLogin() {
                 </Text>
               )}
             </TouchableOpacity>
+            <DownloadAndroid />
 
           </View>
         </View>

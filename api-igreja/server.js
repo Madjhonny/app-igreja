@@ -565,9 +565,21 @@ app.post('/sessao/web/sair', verificarToken, (req, res) => {
   return res.status(204).end();
 });
 
-app.delete('/conta', verificarToken, excluirContaLimiter, async (req, res) => {
-  const { senha_atual: senha, master_destino_id: destino } = req.body ?? {};
-  const id = req.usuario.id;
+app.delete('/conta', verificarToken, excluirContaLimiter, (req, res) =>
+  excluirConta(req, res, req.usuario.id, false));
+
+app.delete('/usuarios/:id', verificarToken, somenteMaster, excluirContaLimiter, (req, res) => {
+  if (!idValido(req.params.id)) return res.status(400).json({ erro: 'Conta inválida.' });
+  if (Number(req.params.id) === Number(req.usuario.id)) {
+    return res.status(403).json({ erro: 'Para excluir sua própria conta, acesse Dados e Segurança.' });
+  }
+  return excluirConta(req, res, Number(req.params.id), true);
+});
+
+async function excluirConta(req, res, id, administrativa) {
+  const { senha_atual: senha } = req.body ?? {};
+  const autorId = req.usuario.id;
+  const destino = administrativa ? autorId : req.body?.master_destino_id;
   if (typeof senha !== 'string' || !senha || senha.length > 128 ||
       (destino != null && (!idValido(destino) || Number(destino) === id))) {
     return res.status(400).json({ erro: 'Informe a senha atual e um responsável válido, quando necessário.' });
@@ -576,7 +588,7 @@ app.delete('/conta', verificarToken, excluirContaLimiter, async (req, res) => {
   let concluido = false;
   try {
     const { rows: [credencial] } = await pool.query(
-      'SELECT senha_hash, token_version FROM usuarios WHERE id = $1', [id]);
+      'SELECT senha_hash, token_version FROM usuarios WHERE id = $1', [autorId]);
     if (!credencial || Number(credencial.token_version) !== Number(req.usuario.token_version)) {
       return res.status(401).json({ erro: 'Sessão inválida. Entre novamente.' });
     }
@@ -587,11 +599,20 @@ app.delete('/conta', verificarToken, excluirContaLimiter, async (req, res) => {
     await client.query('BEGIN');
     await bloquearPlanejamento(client);
     await client.query('SELECT pg_advisory_xact_lock($1, $2)', [414442, 0]);
-    const conta = (await client.query(`SELECT senha_hash, token_version, nivel_acesso, status_conta
-      FROM usuarios WHERE id = $1 FOR UPDATE`, [id])).rows[0];
-    if (!conta || conta.senha_hash !== credencial.senha_hash || Number(conta.token_version) !== Number(req.usuario.token_version) ||
-        !['APROVADO', 'PENDENTE'].includes(conta.status_conta)) {
+    const autor = (await client.query(`SELECT senha_hash, token_version, nivel_acesso, status_conta
+      FROM usuarios WHERE id = $1 FOR UPDATE`, [autorId])).rows[0];
+    if (!autor || autor.senha_hash !== credencial.senha_hash || Number(autor.token_version) !== Number(req.usuario.token_version) ||
+        !['APROVADO', 'PENDENTE'].includes(autor.status_conta)) {
       return res.status(401).json({ erro: 'Sessão inválida. Entre novamente.' });
+    }
+    let conta = autor;
+    if (administrativa) {
+      if (autor.nivel_acesso !== 'MASTER' || autor.status_conta !== 'APROVADO') {
+        return res.status(403).json({ erro: 'Apenas um MASTER aprovado pode excluir outra conta.' });
+      }
+      conta = (await client.query('SELECT nivel_acesso, status_conta FROM usuarios WHERE id = $1 FOR UPDATE', [id])).rows[0];
+      if (!conta) return res.status(404).json({ erro: 'Conta não encontrada.' });
+      if (conta.nivel_acesso === 'MASTER') return res.status(403).json({ erro: 'Contas MASTER são protegidas.' });
     }
     if (conta.nivel_acesso === 'MASTER' && conta.status_conta === 'APROVADO') {
       const outro = await client.query(`SELECT id FROM usuarios
@@ -625,12 +646,12 @@ app.delete('/conta', verificarToken, excluirContaLimiter, async (req, res) => {
     await client.query('DELETE FROM usuarios WHERE id = $1', [id]);
     await client.query('COMMIT');
     concluido = true;
-    if (!req.headers.authorization) res.clearCookie(NOME_COOKIE_WEB, OPCOES_COOKIE_WEB);
+    if (!administrativa && !req.headers.authorization) res.clearCookie(NOME_COOKIE_WEB, OPCOES_COOKIE_WEB);
     if (profileMedia) for (const foto of fotos.rows) {
       void profileMedia.cleanup(foto.public_id).catch(() => console.warn('Foto pendente de limpeza.'));
     }
     if (postsPessoais.rowCount && muralMedia) void limparMidiaOrfa();
-    return res.json({ mensagem: 'Sua conta foi excluída permanentemente' });
+    return res.json({ mensagem: administrativa ? 'Conta excluída permanentemente.' : 'Sua conta foi excluída permanentemente' });
   } catch (erro) {
     if (erro?.code === 'P4100') return res.status(409).json({ erro: 'Transfira a administração para outro MASTER aprovado antes de excluir a conta.' });
     console.error('Falha ao excluir conta.');
@@ -641,7 +662,7 @@ app.delete('/conta', verificarToken, excluirContaLimiter, async (req, res) => {
     }
     client?.release();
   }
-});
+}
 
 // === SENHAS: solicitação, redefinição e alteração autenticada ===
 

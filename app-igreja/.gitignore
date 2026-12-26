@@ -8,6 +8,7 @@ node_modules/
 dist/
 /dist-interesses-test/
 web-build/
+/public/downloads/*.apk
 expo-env.d.ts
 
 # Native

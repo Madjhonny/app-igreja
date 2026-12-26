@@ -276,8 +276,9 @@ export default function TelaAgenda() {
     CongregacaoFiltro[]
   >([]);
 
-  const [congregacaoFiltrada, setCongregacaoFiltrada] =
-    useState<number | null>(null);
+  // A seleção vazia representa todas, inclusive congregações futuras.
+  const [filtro, setFiltro] = useState<number[]>([]);
+  const [selecao, setSelecao] = useState<number[]>([]);
 
   const [modalFiltroVisivel, setModalFiltroVisivel] =
     useState(false);
@@ -292,23 +293,19 @@ export default function TelaAgenda() {
   // Filtro local de congregações
   const eventosFiltrados = useMemo(
     () => eventosDoMes.filter(evento =>
-      (congregacaoFiltrada === null || Number(evento.congregacao_id) === congregacaoFiltrada) &&
+      (!filtro.length || filtro.includes(Number(evento.congregacao_id))) &&
       temProgramacaoNoMes(evento, anoAtual, mesAtual)),
-    [eventosDoMes, congregacaoFiltrada, anoAtual, mesAtual]
+    [eventosDoMes, filtro, anoAtual, mesAtual]
   );
 
   const nomeCongregacaoFiltrada =
-    congregacaoFiltrada === null
+    !filtro.length
       ? 'Todas as congregações'
-      : congregacoes.find(
-          item => item.id === congregacaoFiltrada
-        )?.nome ||
-        eventosDoMes.find(
-          evento =>
-            Number(evento.congregacao_id) ===
-            congregacaoFiltrada
-        )?.congregacao ||
-        'Congregação selecionada';
+      : filtro.length > 2
+        ? `${filtro.length} congregações selecionadas`
+        : filtro.map(id => congregacoes.find(item => item.id === id)?.nome ||
+            eventosDoMes.find(evento => Number(evento.congregacao_id) === id)?.congregacao ||
+            'Congregação selecionada').join(', ');
 
   const [consultasAgenda] = useState(createLatestMonthRequest);
   const ultimaBuscaCongregacoesRef = useRef(0);
@@ -981,9 +978,10 @@ export default function TelaAgenda() {
                 accessibilityRole="button"
                 accessibilityLabel={`Filtrar por congregação. ${nomeCongregacaoFiltrada}`}
                 accessibilityHint="Abre a lista de congregações"
-                onPress={() =>
-                  setModalFiltroVisivel(true)
-                }
+                onPress={() => {
+                  setSelecao(filtro);
+                  setModalFiltroVisivel(true);
+                }}
                 activeOpacity={0.8}
               >
                 <Ionicons
@@ -1008,16 +1006,13 @@ export default function TelaAgenda() {
                 />
               </TouchableOpacity>
 
-              {congregacaoFiltrada !==
-                null && (
+              {filtro.length > 0 && (
                 <TouchableOpacity
                   style={styles.limparFiltro}
                   accessibilityRole="button"
                   accessibilityLabel="Limpar filtro de congregação"
                   onPress={() =>
-                    setCongregacaoFiltrada(
-                      null
-                    )
+                    setFiltro([])
                   }
                 >
                   <Ionicons
@@ -1330,7 +1325,7 @@ export default function TelaAgenda() {
                 <Text
                   style={styles.emptyText}
                 >
-                  Nenhum evento desta congregação neste mês.
+                  Nenhum evento neste mês para o filtro escolhido.
                 </Text>
 
                 <TouchableOpacity
@@ -1338,9 +1333,7 @@ export default function TelaAgenda() {
                     styles.retryButton
                   }
                   onPress={() =>
-                    setCongregacaoFiltrada(
-                      null
-                    )
+                    setFiltro([])
                   }
                 >
                   <Text
@@ -1537,7 +1530,7 @@ export default function TelaAgenda() {
                   styles.filtroModalTitulo
                 }
               >
-                Escolha uma congregação
+                Filtrar por congregação
               </Text>
 
               <TouchableOpacity
@@ -1565,7 +1558,7 @@ export default function TelaAgenda() {
                 styles.filtroModalDescricao
               }
             >
-              O filtro será aplicado ao calendário e às atividades do mês.
+              Escolha uma ou mais congregações para o calendário e as atividades do mês.
             </Text>
 
             <ScrollView
@@ -1574,92 +1567,26 @@ export default function TelaAgenda() {
               }
               keyboardShouldPersistTaps="handled"
             >
-              <TouchableOpacity
-                style={
-                  styles.filtroOpcao
-                }
-                accessibilityRole={Platform.OS === 'web' ? 'button' : 'radio'}
+              <TouchableOpacity style={styles.filtroOpcao} accessibilityRole="button"
                 accessibilityLabel="Todas as congregações"
-                {...(Platform.OS === 'web'
-                  ? { 'aria-pressed': congregacaoFiltrada === null }
-                  : { accessibilityState: { checked: congregacaoFiltrada === null } })}
-                onPress={() => {
-                  setCongregacaoFiltrada(
-                    null
-                  );
-                  setModalFiltroVisivel(
-                    false
-                  );
-                }}
-              >
-                <Ionicons
-                  name={
-                    congregacaoFiltrada ===
-                    null
-                      ? 'radio-button-on'
-                      : 'radio-button-off'
-                  }
-                  size={21}
-                  color={cores.verde}
-                />
-
-                <Text
-                  style={
-                    styles.filtroOpcaoTexto
-                  }
-                >
-                  Todas as congregações
-                </Text>
+                {...(Platform.OS === 'web' ? { 'aria-pressed': !selecao.length } : { accessibilityState: { selected: !selecao.length } })}
+                onPress={() => setSelecao([])}>
+                <Ionicons name={!selecao.length ? 'checkmark-circle' : 'ellipse-outline'} size={22} color={cores.verde} />
+                <Text style={styles.filtroOpcaoTexto}>Todas as congregações</Text>
               </TouchableOpacity>
-
-              {congregacoes.map(
-                congregacao => (
-                  <TouchableOpacity
-                    key={
-                      congregacao.id
-                    }
-                    style={
-                      styles.filtroOpcao
-                    }
-                    accessibilityRole={Platform.OS === 'web' ? 'button' : 'radio'}
-                    accessibilityLabel={congregacao.nome}
-                    {...(Platform.OS === 'web'
-                      ? { 'aria-pressed': congregacaoFiltrada === congregacao.id }
-                      : { accessibilityState: { checked: congregacaoFiltrada === congregacao.id } })}
-                    onPress={() => {
-                      setCongregacaoFiltrada(
-                        congregacao.id
-                      );
-                      setModalFiltroVisivel(
-                        false
-                      );
-                    }}
-                  >
-                    <Ionicons
-                      name={
-                        congregacaoFiltrada ===
-                        congregacao.id
-                          ? 'radio-button-on'
-                          : 'radio-button-off'
-                      }
-                      size={21}
-                      color={
-                        cores.verde
-                      }
-                    />
-
-                    <Text
-                      style={
-                        styles.filtroOpcaoTexto
-                      }
-                    >
-                      {
-                        congregacao.nome
-                      }
-                    </Text>
+              {congregacoes.map(({ id, nome }) => {
+                const marcada = selecao.includes(id);
+                return (
+                  <TouchableOpacity key={id} style={styles.filtroOpcao}
+                    accessibilityRole={Platform.OS === 'web' ? 'button' : 'checkbox'} accessibilityLabel={nome}
+                    {...(Platform.OS === 'web' ? { 'aria-pressed': marcada } : { accessibilityState: { checked: marcada } })}
+                    onPress={() => setSelecao(atual => atual.includes(id)
+                      ? atual.filter(item => item !== id) : [...atual, id])}>
+                    <Ionicons name={marcada ? 'checkbox' : 'square-outline'} size={22} color={cores.verde} />
+                    <Text style={styles.filtroOpcaoTexto}>{nome}</Text>
                   </TouchableOpacity>
-                )
-              )}
+                );
+              })}
             </ScrollView>
 
             {carregandoCongregacoes ? (
@@ -1703,6 +1630,16 @@ export default function TelaAgenda() {
                 </TouchableOpacity>
               </View>
             ) : null}
+            <TouchableOpacity accessibilityRole="button"
+              style={[styles.retryButton, { alignItems: 'center', minHeight: 44, justifyContent: 'center' }]}
+              onPress={() => {
+                setFiltro(selecao);
+                setModalFiltroVisivel(false);
+              }}>
+              <Text style={styles.retryButtonText}>
+                {selecao.length ? `Aplicar (${selecao.length})` : 'Mostrar todas as congregações'}
+              </Text>
+            </TouchableOpacity>
           </View>
         </View>
       </Modal>

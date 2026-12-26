@@ -3,7 +3,7 @@ import { useHydrated } from '@/hooks/use-hydrated';
 import { useSessionUser } from '@/hooks/use-session-user';
 import { apiFetch, authenticatedFetch, canManage, getSessionToken, getStoredUser } from '@/services/session';
 import React, { useState, useCallback } from 'react';
-import { StyleSheet, Text, View, FlatList, TouchableOpacity, ActivityIndicator, Modal, Image, ScrollView, Platform } from 'react-native';
+import { StyleSheet, Text, TextInput, View, FlatList, TouchableOpacity, ActivityIndicator, Modal, Image, ScrollView, Platform } from 'react-native';
 import { router, useLocalSearchParams, useFocusEffect, Stack } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 
@@ -25,6 +25,10 @@ export default function TelaUsuariosCongregacao() {
 
   const [usuarioSelecionado, setUsuarioSelecionado] = useState<any>(null);
   const [modalDetalhesVisivel, setModalDetalhesVisivel] = useState(false);
+  const [confirmando, setConfirmando] = useState(false);
+  const [senha, setSenha] = useState('');
+  const [excluindo, setExcluindo] = useState(false);
+  const [erroExclusao, setErroExclusao] = useState('');
   const [modalStatusVisivel, setModalStatusVisivel] = useState(false);
   const [modalNivelVisivel, setModalNivelVisivel] = useState(false);
   const [modalTrocarCongregacaoVisivel, setModalTrocarCongregacaoVisivel] = useState(false);
@@ -141,7 +145,7 @@ export default function TelaUsuariosCongregacao() {
           <Text style={styles.nome} numberOfLines={1}>{item.nome_completo}</Text>
           <Text style={styles.infoText}>⭐ {item.nivel_acesso}</Text>
         </View>
-        <View style={[styles.badge, item.status_conta === 'PENDENTE' ? styles.badgePendente : styles.badgeAprovado]}>
+        <View style={[styles.badge, item.status_conta === 'APROVADO' ? styles.badgeAprovado : styles.badgePendente]}>
           <Text style={styles.badgeText}>{item.status_conta}</Text>
         </View>
       </View>
@@ -155,6 +159,39 @@ export default function TelaUsuariosCongregacao() {
     usuarioSelecionado.nivel_acesso === 'MEMBRO' && usuarioSelecionado.congregacao_id === usuarioLogado?.congregacao_id
   ));
   const podeAlterarNivel = ehMaster && outraConta;
+  const podeExcluir = podeAlterarNivel && usuarioSelecionado.nivel_acesso !== 'MASTER';
+  const cancelarExclusao = () => {
+    if (excluindo) return;
+    setSenha('');
+    setErroExclusao('');
+    setConfirmando(false);
+  };
+  const excluir = async () => {
+    if (!podeExcluir || !senha || excluindo) return;
+    setExcluindo(true);
+    setErroExclusao('');
+    try {
+      const resposta = await authenticatedFetch(`/usuarios/${usuarioSelecionado.id}`, {
+        method: 'DELETE', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ senha_atual: senha }),
+      });
+      if (!resposta.ok) {
+        const dados = await resposta.json().catch(() => ({}));
+        setErroExclusao(dados.erro || 'Não foi possível excluir a conta.');
+        return;
+      }
+      setUsuarios(lista => lista.filter(item => item.id !== usuarioSelecionado.id));
+      setModalDetalhesVisivel(false);
+      setConfirmando(false);
+      setUsuarioSelecionado(null);
+      mostrarDialogo('Conta excluída', 'O e-mail já pode ser usado em um novo cadastro.');
+    } catch {
+      setErroExclusao('Falha na conexão. Atualize a lista antes de tentar novamente.');
+    } finally {
+      setSenha('');
+      setExcluindo(false);
+    }
+  };
   const niveisDisponiveis = usuarioSelecionado?.status_conta === 'APROVADO' ? ['MEMBRO', 'ADMIN', 'MASTER'] : ['MEMBRO'];
 
   return (
@@ -188,9 +225,31 @@ export default function TelaUsuariosCongregacao() {
       )}
 
       {/* Modal de Detalhes do Usuário */}
-      <Modal transparent={true} visible={modalDetalhesVisivel} animationType="slide">
+      <Modal transparent visible={modalDetalhesVisivel} animationType="slide"
+        onRequestClose={() => confirmando ? cancelarExclusao() : setModalDetalhesVisivel(false)}>
         <View style={styles.modalFullOverlay}>
+          <ScrollView style={{ flexGrow: 0, maxHeight: '94%', width: '100%' }}
+            contentContainerStyle={{ alignItems: 'center' }} keyboardShouldPersistTaps="handled">
           <View style={styles.modalDetalhesContent}>
+          {confirmando ? (
+            <>
+              <Text style={styles.modalTitle}>Excluir a conta de {usuarioSelecionado?.nome_completo}?</Text>
+              <Text style={styles.detalhesInfo}>{usuarioSelecionado?.email}</Text>
+              <Text style={styles.detalhesInfo}>A exclusão é permanente e libera o e-mail para um novo cadastro. Os eventos da igreja permanecem. Você receberá eventuais rascunhos.</Text>
+              <TextInput accessibilityLabel="Sua senha de MASTER" placeholder="Sua senha de MASTER"
+                secureTextEntry autoCapitalize="none" autoComplete="current-password" editable={!excluindo}
+                style={styles.senha} value={senha} onChangeText={setSenha} />
+              {!!erroExclusao && <Text accessibilityRole="alert" style={styles.perigo}>{erroExclusao}</Text>}
+              <TouchableOpacity accessibilityRole="button" disabled={!senha || excluindo || !podeExcluir}
+                style={[styles.excluir, (!senha || excluindo) && { opacity: 0.5 }]} onPress={excluir}>
+                <Text style={styles.perigo}>{excluindo ? 'Excluindo…' : 'Excluir definitivamente'}</Text>
+              </TouchableOpacity>
+              <TouchableOpacity accessibilityRole="button" disabled={excluindo} style={styles.modalOption} onPress={cancelarExclusao}>
+                <Text style={styles.modalOptionText}>Cancelar</Text>
+              </TouchableOpacity>
+            </>
+          ) : (
+            <>
             <TouchableOpacity style={styles.closeModalButton} onPress={() => setModalDetalhesVisivel(false)}>
               <Ionicons name="close" size={28} color="#333" />
             </TouchableOpacity>
@@ -241,7 +300,16 @@ export default function TelaUsuariosCongregacao() {
                 </TouchableOpacity>
               )}
             </View>}
+            {podeExcluir && (
+              <TouchableOpacity accessibilityRole="button" accessibilityLabel="Excluir conta" style={styles.excluir} onPress={() => setConfirmando(true)}>
+                <Ionicons name="trash-outline" size={18} color="#a32026" />
+                <Text style={styles.perigo}>Excluir conta</Text>
+              </TouchableOpacity>
+            )}
+            </>
+          )}
           </View>
+          </ScrollView>
         </View>
       </Modal>
 
@@ -253,6 +321,8 @@ export default function TelaUsuariosCongregacao() {
             {['APROVADO', 'PENDENTE', 'RECUSADO', 'BLOQUEADO'].map((status) => (
               <TouchableOpacity key={status} style={styles.modalOption} onPress={() => alterarStatus(status)}>
                 <Text style={styles.modalOptionText}>{status}</Text>
+                {status === 'RECUSADO' && <Text style={styles.explicacao}>Nega o cadastro e mantém o e-mail reservado.</Text>}
+                {status === 'BLOQUEADO' && <Text style={styles.explicacao}>Suspende o acesso e mantém o cadastro.</Text>}
               </TouchableOpacity>
             ))}
           </View>
@@ -304,6 +374,10 @@ export default function TelaUsuariosCongregacao() {
 }
 
 const styles = StyleSheet.create({
+  senha: { backgroundColor: '#fff', padding: 14, borderRadius: 10, borderWidth: 1, borderColor: '#829594', marginVertical: 12 },
+  excluir: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, padding: 14, marginTop: 12, borderRadius: 10, backgroundColor: '#fce7e6' },
+  perigo: { color: '#a32026', fontWeight: '700', textAlign: 'center' },
+  explicacao: { color: '#526565', textAlign: 'center', marginTop: 4, fontSize: 13 },
   container: { flex: 1, backgroundColor: '#F7F5EC' },
   header: { backgroundColor: '#2A4B4C', paddingTop: 50, paddingBottom: 20, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 20 },
   backButton: { marginRight: 15 },
