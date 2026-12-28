@@ -864,6 +864,17 @@ export default function TelaAgenda() {
     'DEZEMBRO',
   ];
 
+  const podeVerProtecao = (evento: { protegido_master?: boolean; congregacao_id?: number | null } | null | undefined) =>
+    Boolean(
+      evento?.protegido_master &&
+      usuario &&
+      canManage(usuario) &&
+      (usuario.nivel_acesso === 'MASTER' ||
+        (usuario.nivel_acesso === 'ADMIN' &&
+          usuario.congregacao_id != null &&
+          usuario.congregacao_id === evento.congregacao_id))
+    );
+
   const novoEvento = usuario && canManage(usuario) ? (
     <TouchableOpacity
       style={
@@ -1370,6 +1381,7 @@ export default function TelaAgenda() {
                     dataFimFormatada !== dataInicioFormatada
                   );
 
+                  const mostrarProtecao = podeVerProtecao(evento);
                   const periodoExibicao =
                     dataFimFormatada &&
                     dataFimFormatada !==
@@ -1381,7 +1393,7 @@ export default function TelaAgenda() {
                     <TouchableOpacity
                       key={evento.id}
                       accessibilityRole="button"
-                      accessibilityLabel={`${evento.titulo}. ${evento.protegido_master ? 'Evento protegido. ' : ''}${periodoExibicao}. ${evento.congregacao || 'Geral'}`}
+                      accessibilityLabel={`${evento.titulo}. ${mostrarProtecao ? 'Evento protegido. ' : ''}${periodoExibicao}. ${evento.congregacao || 'Geral'}`}
                       testID={`agenda-evento-${evento.id}`}
                       style={
                         [styles.eventCard, webDuasColunas && styles.eventCardWeb]
@@ -1421,8 +1433,8 @@ export default function TelaAgenda() {
                               [styles.eventCardTitle, webDuasColunas && styles.eventCardTitleWeb]
                             }
                           >
-                            {evento.protegido_master && <Ionicons name="lock-closed-outline" size={14} />}
-                            {evento.protegido_master ? ' ' : ''}{evento.titulo}
+                            {mostrarProtecao && <Ionicons name="lock-closed-outline" size={14} />}
+                            {mostrarProtecao ? ' ' : ''}{evento.titulo}
                           </Text>
 
                           {eventoMultidias && (
@@ -1820,7 +1832,7 @@ export default function TelaAgenda() {
                     eventoSelecionado?.titulo
                   }
                 </Text>
-                {eventoSelecionado?.protegido_master && (
+                {podeVerProtecao(eventoSelecionado) && (
                   <Text style={styles.modalInfoText}>
                     <Ionicons name="lock-closed-outline" size={15} />{' '}
                     Este evento é gerenciado exclusivamente pelo MASTER.
