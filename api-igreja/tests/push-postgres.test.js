@@ -16,7 +16,7 @@ const dbUrl = process.env.PUSH_TEST_DATABASE_URL;
 test('PostgreSQL real: migração, fila transacional, escopo, revogação e recibo', { skip: !dbUrl }, async () => {
   const { pool, fechar } = await abrirSchemaDeTeste(dbUrl, 'agenda_push_test', 'push_fila');
   try {
-    for (const filename of ['001_initial_schema.sql', '003_password_recovery.sql', '20261120_push_notifications.sql', '20261214_notificacoes_congregacoes.sql']) {
+    for (const filename of ['001_initial_schema.sql', '003_password_recovery.sql', '20261120_push_notifications.sql', '20261214_notificacoes_congregacoes.sql', '20261228_push_detalhes_eventos.sql']) {
       await pool.query(await readFile(path.join(__dirname, '../migrations', filename), 'utf8'));
     }
     const congregation = await pool.query("INSERT INTO congregacoes (nome) VALUES ('Teste Push A'), ('Teste Push B') RETURNING id");
@@ -37,11 +37,13 @@ test('PostgreSQL real: migração, fila transacional, escopo, revogação e reci
     try { await client.query('BEGIN'); await service.enqueue(client, [a, a]); await client.query('ROLLBACK'); }
     finally { client.release(); }
     assert.equal((await pool.query('SELECT * FROM push_jobs')).rowCount, 0);
-    await service.enqueue(pool, [a, a]);
+    await service.enqueueEvent(pool, { tipo: 'criado', after: { titulo: 'Culto de teste', data_inicio: '2027-02-06', data_fim: '2027-02-06', horario: '19:00', congregacao_id: a } });
     assert.equal((await pool.query('SELECT * FROM push_jobs')).rowCount, 2);
     await pool.query("UPDATE usuarios SET status_conta='BLOQUEADO' WHERE id=$1", [two.id]);
     await service.drain();
     assert.deepEqual(sent.map(message => message.to), ['ExpoPushToken[device_test_0]']);
+    assert.equal(sent[0].title, 'Novo evento');
+    assert.match(sent[0].body, /Culto de teste: 06\/02\/2027, início às 19:00/);
     await pool.query("UPDATE push_jobs SET due_at=NOW() WHERE state='receipt'");
     await service.drain();
     assert.equal((await pool.query('SELECT * FROM push_devices WHERE usuario_id=$1', [one.id])).rowCount, 0);
@@ -68,7 +70,7 @@ test('HTTP + PostgreSQL real: login, escopo, concorrência e revogação de sess
       '20261119_profile_cloudinary_assets.sql', '20261119_mural_cloudinary_assets.sql',
       '20261120_push_notifications.sql', '20261124_mural_interesses.sql',
       '20261207_programacao_diaria.sql', '20261208_marcador_evento_publicado.sql', '20261209_exclusao_conta.sql',
-      '20261214_notificacoes_congregacoes.sql',
+      '20261214_notificacoes_congregacoes.sql', '20261228_push_detalhes_eventos.sql',
     ]) {
       await pool.query(await readFile(path.join(__dirname, '../migrations', filename), 'utf8'));
     }
@@ -88,9 +90,16 @@ test('HTTP + PostgreSQL real: login, escopo, concorrência e revogação de sess
     mailDir = await mkdtemp(path.join(tmpdir(), 'agenda-mail-test-'));
     const mailPath = path.join(mailDir, 'outbox.jsonl');
     await writeFile(mailPath, '');
+    const pushPath = path.join(mailDir, 'push.jsonl');
+    await writeFile(pushPath, '');
     // Intercepta todo tráfego externo do processo; só aceita o provedor simulado.
     child = spawn(process.execPath, ['-e', `
       global.fetch = async (url, init) => {
+        if (url === 'https://exp.host/--/api/v2/push/send') {
+          const messages = JSON.parse(init.body);
+          require('node:fs').appendFileSync(process.env.TEST_PUSH_PATH, messages.map(m => JSON.stringify(m)).join('\\n') + '\\n');
+          return { ok: true, json: async () => ({ data: messages.map(() => ({ status: 'ok', id: 'fake-ticket' })) }) };
+        }
         if (url !== 'https://api.resend.com/emails') throw new Error('Rede externa bloqueada no teste');
         const message = JSON.parse(init.body);
         require('node:fs').appendFileSync(process.env.TEST_MAIL_PATH, JSON.stringify(message) + '\\n');
@@ -100,7 +109,7 @@ test('HTTP + PostgreSQL real: login, escopo, concorrência e revogação de sess
     `, path.join(__dirname, '../server.js')], {
       cwd: mailDir,
       env: { ...ambiente, PORT: '0',
-        JWT_SECRET: 'isolated-http-test-only', PUSH_NOTIFICATIONS_ENABLED: 'false',
+        JWT_SECRET: 'isolated-http-test-only', PUSH_NOTIFICATIONS_ENABLED: 'true', EXPO_PUSH_ACCESS_TOKEN: 'test-only', TEST_PUSH_PATH: pushPath,
         CORS_ORIGINS: 'https://test.example.test', NODE_ENV: 'test',
         RESEND_API_KEY: 'test-only', EMAIL_FROM: 'test@example.test', TEST_MAIL_PATH: mailPath,
         RESET_REQUEST_RATE_LIMIT: '100', RESET_VERIFY_RATE_LIMIT: '100' },
@@ -185,6 +194,72 @@ test('HTTP + PostgreSQL real: login, escopo, concorrência e revogação de sess
     const masterId = await addUser('master', 'MASTER', 'APROVADO', '10000000004');
     const otherMasterId = await addUser('othermaster', 'MASTER', 'APROVADO', '10000000005');
     const master = await login('master');
+    await t.test('push HTTP: criação, alteração, proteção, cancelamento e escopo reais sem enviar ao Expo', async () => {
+      const recipientA = 'ExpoPushToken[test_event_scope_a]';
+      const recipientB = 'ExpoPushToken[test_event_scope_b]';
+      const service = createPushNotifications({ pool, accessToken: 'test-only' });
+      const keyA = 'e'.repeat(64), keyB = 'f'.repeat(64);
+      const uidA = await addUser('pushreader', 'MEMBRO', 'APROVADO', '10000000083');
+      const uidB = await addUser('pushreaderb', 'MEMBRO', 'APROVADO', '10000000084');
+      await pool.query('UPDATE usuarios SET congregacao_id=$1 WHERE id=$2', [b, uidB]);
+      const users = (await pool.query('SELECT * FROM usuarios WHERE id=ANY($1::integer[])', [[uidA, uidB]])).rows;
+      const readerA = users.find(u => u.id === uidA), readerB = users.find(u => u.id === uidB);
+      assert.equal(await service.register(readerA, { token: recipientA, key: keyA, platform: 'android' }), true);
+      assert.equal(await service.register(readerB, { token: recipientB, key: keyB, platform: 'android' }), true);
+      const allMessages = async () => (await readFile(pushPath, 'utf8')).trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
+      const waitMessages = async count => {
+        for (let i = 0; i < 100; i++) {
+          const messages = await allMessages();
+          if (messages.length >= count) {
+            assert.equal(messages.length, count);
+            return messages;
+          }
+          await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        assert.fail('Notificações esperadas não foram entregues ao provedor simulado');
+      };
+      const jobCount = async () => Number((await pool.query('SELECT count(*) FROM push_jobs')).rows[0].count);
+      try {
+        const adminAuth = await login('admin');
+        const event = { titulo: 'Teste push HTTP', data_inicio: '2034-02-06', data_fim: '2034-02-06',
+          horario: '19:00', duracao_minutos: 60, congregacao_id: a };
+        const created = await request('/eventos', { method: 'POST', token: adminAuth, body: event });
+        assert.equal(created.status, 201);
+        let messages = await waitMessages(1);
+        assert.equal(messages[0].to, recipientA);
+        assert.equal(messages[0].title, 'Novo evento');
+        assert.match(messages[0].body, /06\/02\/2034.*19:00/);
+        const route = '/eventos/' + created.data.evento.id;
+        const edited = { ...event, data_inicio: '2034-02-07', data_fim: '2034-02-07', horario: '20:00' };
+        assert.equal((await request(route, { method: 'PUT', token: master, body: edited })).status, 200);
+        messages = await waitMessages(2);
+        assert.equal(messages[1].to, recipientA);
+        assert.equal(messages[1].title, 'Evento atualizado');
+        assert.match(messages[1].body, /06\/02\/2034 → 07\/02\/2034/);
+        assert.match(messages[1].body, /19:00 → 20:00/);
+        // Edição sem mudança e exclusão sem permissão não geram jobs.
+        const jobs = await jobCount();
+        assert.equal((await request(route, { method: 'PUT', token: adminAuth, body: edited })).status, 200);
+        assert.equal((await request(route, { method: 'DELETE', token: member })).status, 403);
+        assert.equal(await jobCount(), jobs);
+        // Transferência avisa os dois públicos; exclusão posterior só o novo.
+        assert.equal((await request(route, { method: 'PUT', token: master, body: { ...edited, congregacao_id: b } })).status, 200);
+        messages = await waitMessages(4);
+        assert.deepEqual(messages.slice(2).map(m => m.to).sort(), [recipientA, recipientB].sort());
+        assert.ok(messages.slice(2).every(m => m.title === 'Evento transferido'));
+        assert.equal((await request(route, { method: 'DELETE', token: adminAuth })).status, 403);
+        assert.equal((await request(route, { method: 'DELETE', token: master })).status, 200);
+        messages = await waitMessages(5);
+        assert.equal(messages[4].to, recipientB);
+        assert.equal(messages[4].title, 'Evento cancelado');
+        assert.match(messages[4].body, /07\/02\/2034.*20:00.*cancelado/);
+        assert.equal((await request(route, { method: 'DELETE', token: master })).status, 404);
+        assert.equal(await jobCount(), 5);
+      } finally {
+        await service.revoke({ key: keyA }); await service.revoke({ key: keyB });
+        await pool.query('DELETE FROM usuarios WHERE id=ANY($1::integer[])', [[uidA, uidB]]);
+      }
+    });
     await t.test('exclusão administrativa protege gestores e permite novo cadastro com mesmo email e CPF', async () => {
       const id = await addUser('remover', 'MEMBRO', 'BLOQUEADO', '10000009990');
       const remover = (alvo, autor, password = senha) => request('/usuarios/' + alvo, {
