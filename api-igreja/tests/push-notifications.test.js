@@ -25,17 +25,17 @@ test('enfileira somente congregações distintas e usuários aprovados com sess�
   let call;
   const service = createPushNotifications({ pool: {}, accessToken: 'test' });
   await service.enqueue({ query: async (...args) => { call = args; } }, [2, '2', 3]);
-  assert.deepEqual(call[1], [[2, 3]]);
+  assert.deepEqual(call[1], [[2, 3], null, null]);
   assert.match(call[0], /status_conta = 'APROVADO'/);
   assert.match(call[0], /u.token_version = d.token_version/);
 });
 
-test('envio em lote contém somente texto genérico, registra ticket e remove token inválido', async () => {
+test('envio em lote usa detalhes quando disponíveis e fallback para jobs antigos, registra ticket e remove token inválido', async () => {
   const queries = [], sent = [];
   let batch = false;
   const pool = { query: async (sql, params) => {
     queries.push([sql, params]);
-    if (sql.includes("SET state = 'sending'") && !batch) { batch = true; return { rows: [{ id: 1, device_id: 4, revoke_hash: 'h', token }, { id: 2, device_id: 5, revoke_hash: 'i', token }] }; }
+    if (sql.includes("SET state = 'sending'") && !batch) { batch = true; return { rows: [{ id: 1, device_id: 4, revoke_hash: 'h', token }, { id: 2, device_id: 5, revoke_hash: 'i', token, notification_title: 'Evento cancelado', notification_body: 'Culto foi cancelado.' }] }; }
     return { rows: [] };
   } };
   const service = createPushNotifications({ pool, accessToken: 'test-secret', fetchImpl: async (url, init) => {
@@ -47,6 +47,9 @@ test('envio em lote contém somente texto genérico, registra ticket e remove to
   assert.equal(sent[0][2], 'Bearer test-secret');
   assert.deepEqual(Object.keys(sent[0][1][0]).sort(), ['body', 'channelId', 'data', 'title', 'to', 'ttl']);
   assert.deepEqual(sent[0][1][0].data, { tipo: 'agenda' });
+  assert.equal(sent[0][1][0].title, 'Agenda ADP');
+  assert.equal(sent[0][1][1].title, 'Evento cancelado');
+  assert.equal(sent[0][1][1].body, 'Culto foi cancelado.');
   assert.ok(queries.some(([sql, args]) => sql.includes("SET state = 'receipt'") && args[1] === 'ticket'));
   assert.ok(queries.some(([sql, args]) => sql.includes('DELETE FROM push_devices WHERE id') && args[0] === 5 && args[1] === 'i'));
 });

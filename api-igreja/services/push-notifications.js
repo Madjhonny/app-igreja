@@ -1,4 +1,5 @@
 const { createHash } = require('node:crypto');
+const { eventNotifications } = require('./event-notifications');
 
 const validToken = token => typeof token === 'string' && /^(ExpoPushToken|ExponentPushToken)\[[A-Za-z0-9_-]{10,200}\]$/.test(token);
 const validKey = key => typeof key === 'string' && /^[0-9a-f]{64}$/.test(key);
@@ -25,18 +26,22 @@ function createPushNotifications({ pool, accessToken, fetchImpl = fetch, logger 
     return true;
   }
 
-  // Called inside the event publication transaction: one generic message per device/congregation per batch.
-  async function enqueue(client, congregationIds) {
+  // Enfileira dentro da mesma transação do evento; preferências são verificadas novamente no envio.
+  async function enqueue(client, congregationIds, message = {}) {
     const ids = [...new Set(congregationIds.map(Number))];
     if (!ids.length) return;
-    await client.query(`INSERT INTO push_jobs (device_id, revoke_hash, congregacao_id)
-      SELECT d.id, d.revoke_hash, c.id
+    await client.query(`INSERT INTO push_jobs (device_id, revoke_hash, congregacao_id, notification_title, notification_body)
+      SELECT d.id, d.revoke_hash, c.id, $2, $3
       FROM congregacoes c
       JOIN usuarios u ON u.status_conta = 'APROVADO'
       JOIN push_devices d ON d.usuario_id = u.id AND u.token_version = d.token_version
       LEFT JOIN push_preferencias_congregacoes p ON p.usuario_id = u.id AND p.congregacao_id = c.id
       WHERE c.id = ANY($1::integer[]) AND d.expires_at > NOW()
-        AND COALESCE(p.ativo, u.congregacao_id = c.id)`, [ids]);
+        AND COALESCE(p.ativo, u.congregacao_id = c.id)`, [ids, message.title ?? null, message.body ?? null]);
+  }
+
+  async function enqueueEvent(client, event) {
+    for (const message of eventNotifications(event)) await enqueue(client, message.ids, message);
   }
 
   async function expo(path, body) {
@@ -68,12 +73,12 @@ function createPushNotifications({ pool, accessToken, fetchImpl = fetch, logger 
       ORDER BY j.id LIMIT 100 FOR UPDATE OF j SKIP LOCKED
     ) UPDATE push_jobs j SET state = 'sending', due_at = NOW() + INTERVAL '2 minutes'
       FROM candidates c, push_devices d WHERE j.id = c.id AND d.id = j.device_id
-      RETURNING j.id, j.device_id, j.revoke_hash, d.token`);
+      RETURNING j.id, j.device_id, j.revoke_hash, d.token, j.notification_title, j.notification_body`);
     if (!rows.length) return 0;
     let tickets;
     try {
-      tickets = await expo('send', rows.map(row => ({ to: row.token, title: 'Agenda ADP',
-        body: 'Há novidades na agenda. Abra o aplicativo para conferir.', data: { tipo: 'agenda' }, channelId: 'agenda', ttl: 3600 })));
+      tickets = await expo('send', rows.map(row => ({ to: row.token, title: row.notification_title ?? 'Agenda ADP',
+        body: row.notification_body ?? 'Há novidades na agenda. Abra o aplicativo para conferir.', data: { tipo: 'agenda' }, channelId: 'agenda', ttl: 3600 })));
       if (!Array.isArray(tickets) || tickets.length !== rows.length) throw new Error('unexpected tickets');
     } catch {
       // Não reenviar um POST de resultado ambíguo: evita avisos duplicados.
@@ -118,7 +123,7 @@ function createPushNotifications({ pool, accessToken, fetchImpl = fetch, logger 
       if (queued) { queued = false; kick(true); }
     });
   }
-  return { register, revoke, enqueue, drain, kick };
+  return { register, revoke, enqueue, enqueueEvent, drain, kick };
 }
 
 module.exports = { createPushNotifications, validToken, validKey };

@@ -230,11 +230,11 @@ const push = process.env.PUSH_NOTIFICATIONS_ENABLED === 'true' && process.env.EX
 if (push) app.use((_req, _res, next) => { push.kick(); next(); });
 app.get('/health', healthHandler(pool));
 
-async function enqueuePush(client, ids) {
+async function enqueuePush(client, event) {
   if (!push) return;
   // Uma falha na fila não deve impedir a publicação de um evento válido.
   await client.query('SAVEPOINT push_enqueue');
-  try { await push.enqueue(client, ids); }
+  try { await push.enqueueEvent(client, event); }
   catch { await client.query('ROLLBACK TO SAVEPOINT push_enqueue'); console.warn('push_enqueue_failed'); }
   await client.query('RELEASE SAVEPOINT push_enqueue');
 }
@@ -1014,7 +1014,7 @@ app.post('/eventos', verificarToken, somenteGestores, async (req, res) => {
       Number(congregacaoFinal), usuario_id, legenda?.trim() || null, protegido_master ?? false,
     ]);
 
-    await enqueuePush(client, [congregacaoFinal]);
+    await enqueuePush(client, { tipo: 'criado', after: eventoNovo });
     await client.query('COMMIT');
     transacaoAberta = false;
     push?.kick(true);
@@ -1075,7 +1075,8 @@ app.put('/eventos/:id', verificarToken, somenteGestores, async (req, res) => {
     await bloquearPlanejamento(client);
     await bloquearAgendaDaCongregacao(client, [congregacaoFinal]);
 
-    const eventoRes = await client.query(`SELECT eventos.*, ${colunaProgramacao('evento', 'eventos.id')}
+    const eventoRes = await client.query(`SELECT eventos.*, data_inicio::text AS data_inicio, data_fim::text AS data_fim,
+      ${colunaProgramacao('evento', 'eventos.id')}
       FROM eventos WHERE id = $1 FOR UPDATE`, [eventoId]);
     if (eventoRes.rowCount === 0) {
       await client.query('ROLLBACK');
@@ -1116,6 +1117,7 @@ app.put('/eventos/:id', verificarToken, somenteGestores, async (req, res) => {
     const eventoEditado = {
       titulo: titulo.trim(), data_inicio, data_fim, horario: horario.slice(0, 5),
       duracao_minutos: duracao, congregacao_id: Number(congregacaoFinal), programacao,
+      legenda: legenda?.trim() || null,
     };
     const conflitos = await consultarConflitosPublicados(client, eventoEditado, Number(eventoId));
     if (conflitos.length > 0 && !(nivel_acesso === 'MASTER' && req.body.confirmar_conflito === true)) {
@@ -1143,8 +1145,10 @@ app.put('/eventos/:id', verificarToken, somenteGestores, async (req, res) => {
       await client.query('DELETE FROM eventos_programacao WHERE evento_id = $1', [eventoId]);
       await gravarProgramacao(client, 'evento', eventoId, programacao);
     }
+    await enqueuePush(client, { tipo: 'editado', before: eventoAtual, after: eventoEditado });
     await client.query('COMMIT');
     transacaoAberta = false;
+    push?.kick(true);
     res.json({ mensagem: 'Evento atualizado com sucesso!', evento: { ...resultado.rows[0], programacao } });
   } catch (erro) {
     if (transacaoAberta && client) {
@@ -1160,32 +1164,50 @@ app.put('/eventos/:id', verificarToken, somenteGestores, async (req, res) => {
 });
 
 app.delete('/eventos/:id', verificarToken, somenteGestores, async (req, res) => {
+  let client;
+  let transacaoAberta = false;
   try {
     const eventoId = req.params.id;
     const { nivel_acesso, congregacao_id: congregacaoAdmin } = req.usuario;
 
     if (!idValido(eventoId)) return res.status(400).json({ erro: 'Evento inválido.' });
 
-    const eventoRes = await pool.query('SELECT * FROM eventos WHERE id = $1', [eventoId]);
+    client = await pool.connect();
+    await client.query('BEGIN');
+    transacaoAberta = true;
+    await bloquearPlanejamento(client);
+    const eventoRes = await client.query(`SELECT eventos.*, data_inicio::text AS data_inicio, data_fim::text AS data_fim,
+      ${colunaProgramacao('evento', 'eventos.id')} FROM eventos WHERE id = $1 FOR UPDATE`, [eventoId]);
     if (eventoRes.rowCount === 0) {
       return res.status(404).json({ erro: "Evento não encontrado." });
     }
     const evento = eventoRes.rows[0];
 
-    if (nivel_acesso === 'ADMIN' && evento.congregacao_id !== congregacaoAdmin) {
+    if (nivel_acesso === 'ADMIN' && Number(evento.congregacao_id) !== Number(congregacaoAdmin)) {
       return res.status(403).json({ erro: "Você não tem permissão para excluir eventos de outra congregação." });
     }
 
-    const excluido = await pool.query(`DELETE FROM eventos WHERE id = $1 AND
+    const excluido = await client.query(`DELETE FROM eventos WHERE id = $1 AND
       ($2 = 'MASTER' OR (congregacao_id = $3 AND NOT protegido_master))`,
       [eventoId, nivel_acesso, congregacaoAdmin ?? null]);
     if (!excluido.rowCount) {
       return res.status(403).json({ erro: 'Você não tem permissão para excluir este evento.' });
     }
+    await enqueuePush(client, { tipo: 'excluido', before: evento });
+    await client.query('COMMIT');
+    transacaoAberta = false;
+    push?.kick(true);
     res.json({ mensagem: "Evento excluído com sucesso!" });
   } catch (erro) {
     console.error("Erro ao excluir evento:", erro);
     res.status(500).json({ erro: "Erro ao excluir evento" });
+  } finally {
+    if (transacaoAberta && client) {
+      try { await client.query('ROLLBACK'); } catch (rollbackErro) {
+        console.error('Erro ao desfazer exclusão de evento:', rollbackErro);
+      }
+    }
+    client?.release();
   }
 });
 
@@ -2503,7 +2525,7 @@ app.post('/gestao-datas/publicar', verificarToken, somenteMaster, async (req, re
       [master_id, rascunhos.map(r => r.id)]
     );
 
-    await enqueuePush(client, congregacoes);
+    await enqueuePush(client, { tipo: 'publicados', eventos: rascunhos });
     await client.query('COMMIT');
     transacaoAberta = false;
     push?.kick(true);
