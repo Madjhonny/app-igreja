@@ -1,6 +1,7 @@
+import { webLayout } from '@/constants/web-layout';
 import { authenticatedFetch } from '@/services/session';
 import React, { useCallback, useState, useEffect } from 'react';
-import { StyleSheet, Text, View, Image, TouchableOpacity, ActivityIndicator } from 'react-native';
+import { StyleSheet, Text, View, ScrollView, Image, TouchableOpacity, ActivityIndicator } from 'react-native';
 import { router, useLocalSearchParams, Stack } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 
@@ -38,7 +39,7 @@ export default function TelaPerfilPublico() {
     <View style={styles.container}>
       <Stack.Screen options={{ headerShown: false }} />
 
-      <View style={styles.header}>
+      <View style={[styles.header, webLayout.header]}>
         <TouchableOpacity onPress={() => router.back()} style={styles.backButton} accessibilityRole="button" accessibilityLabel="Voltar">
           <Ionicons name="arrow-back" size={24} color="#F7F5EC" />
         </TouchableOpacity>
@@ -58,7 +59,7 @@ export default function TelaPerfilPublico() {
           </TouchableOpacity>
         </View>
       ) : (
-        <View style={styles.profileContainer}>
+        <ScrollView contentContainerStyle={[styles.profileContainer, webLayout.profile]}>
           {perfil?.foto_perfil ? (
             <Image source={{ uri: perfil.foto_perfil }} style={styles.avatar} />
           ) : (
@@ -73,7 +74,7 @@ export default function TelaPerfilPublico() {
             <Text style={styles.bioTitle}>Sobre</Text>
             <Text style={styles.bioText}>{perfil?.bio || 'Este usuário ainda não adicionou uma biografia.'}</Text>
           </View>
-        </View>
+        </ScrollView>
       )}
     </View>
   );

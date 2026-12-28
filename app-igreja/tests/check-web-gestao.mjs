@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { chromium } from 'playwright';
 
 const origin = 'http://127.0.0.1:4150';
+const { version } = JSON.parse(readFileSync(new URL('../public/downloads/android.json', import.meta.url), 'utf8'));
 const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE });
 try {
   const page = await browser.newPage({ serviceWorkers: 'block', viewport: { width: 390, height: 844 } });
@@ -9,7 +11,7 @@ try {
   const button = name => page.getByRole('button', { name, exact: true });
   await page.route('**/*', route => {
     const url = new URL(route.request().url());
-    if (url.href === 'https://github.com/Madjhonny/app-igreja/releases/download/v1.8.0/agenda-adp.apk') {
+    if (url.href === `https://github.com/Madjhonny/app-igreja/releases/download/v${version}/agenda-adp.apk`) {
       return route.fulfill({ body: 'teste', headers: { 'Content-Disposition': 'attachment; filename=agenda-adp.apk' } });
     }
     return url.origin === origin ? route.continue() : route.abort();
