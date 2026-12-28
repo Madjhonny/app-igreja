@@ -1,3 +1,4 @@
+import { webLayout } from '@/constants/web-layout';
 import { useSessionUser } from '@/hooks/use-session-user';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Modal, StyleSheet, Text, TextInput, View, TouchableOpacity, ScrollView } from 'react-native';
@@ -89,7 +90,7 @@ export default function TelaDadosSeguranca() {
     <ScrollView style={styles.container}>
       <Stack.Screen options={{ headerShown: false }} />
 
-      <View style={styles.header}>
+      <View style={[styles.header, webLayout.header]}>
         <TouchableOpacity onPress={() => router.back()} style={styles.backButton}>
           <Ionicons name="arrow-back" size={24} color="#F7F5EC" />
         </TouchableOpacity>
@@ -97,7 +98,7 @@ export default function TelaDadosSeguranca() {
         <View style={{ width: 24 }} />
       </View>
 
-      <View style={styles.content}>
+      <View style={[styles.content, webLayout.profile]}>
         <Text style={styles.sectionDescription}>
           Estes são os dados cadastrais informados na criação da sua conta e as configurações de segurança. Eles não aparecem publicamente no aplicativo.
         </Text>

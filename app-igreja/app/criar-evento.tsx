@@ -1,3 +1,4 @@
+import { webLayout } from '@/constants/web-layout';
 import { ProtecaoEvento } from '@/components/protecao-evento';
 import { useAppDialog } from '@/components/app-dialog';
 import { useSessionUser } from '@/hooks/use-session-user';
@@ -159,7 +160,7 @@ export default function TelaCriarEvento() {
     <View style={styles.container}>
       <Stack.Screen options={{ headerShown: false }} />
 
-      <View style={styles.header}>
+      <View style={[styles.header, webLayout.header]}>
         <TouchableOpacity onPress={() => router.back()} style={styles.backButton}>
           <Ionicons name="arrow-back" size={24} color="#F7F5EC" />
         </TouchableOpacity>
@@ -167,7 +168,7 @@ export default function TelaCriarEvento() {
         <View style={{ width: 24 }} />
       </View>
 
-      <ScrollView style={styles.formContainer} contentContainerStyle={{ paddingBottom: 40 }}>
+      <ScrollView style={styles.formContainer} contentContainerStyle={[webLayout.form, { paddingBottom: 40 }]}>
         
         <Text style={styles.label}>Título do Evento *</Text>
         <TextInput 
@@ -234,7 +235,7 @@ export default function TelaCriarEvento() {
       {/* MODAL DE SELEÇÃO DE CONGREGAÇÃO (MASTER) */}
       <Modal visible={modalCongregacaoVisivel} animationType="slide" transparent={true}>
         <View style={styles.modalOverlay}>
-          <View style={styles.modalContent}>
+          <View style={[styles.modalContent, webLayout.picker]}>
             <Text style={styles.modalTitle}>Selecionar Congregação</Text>
             <ScrollView style={{ maxHeight: 250 }}>
               {congregacoes.map((c) => (
@@ -261,7 +262,7 @@ export default function TelaCriarEvento() {
       {/* MODAL DO CALENDÁRIO */}
       <Modal visible={modalCalendarioVisivel} animationType="slide" transparent={true}>
         <View style={styles.modalOverlay}>
-          <View style={styles.calendarContainer}>
+          <View style={[styles.calendarContainer, webLayout.calendar]}>
             <View style={styles.calendarHeader}>
               <TouchableOpacity onPress={() => {
                 let m = mesAtual - 1; let a = anoAtual;
@@ -334,7 +335,7 @@ export default function TelaCriarEvento() {
       {/* MODAL DE SELEÇÃO DE HORÁRIO */}
       <Modal visible={modalHorarioVisivel} animationType="slide" transparent={true}>
         <View style={styles.modalOverlay}>
-          <View style={styles.modalContent}>
+          <View style={[styles.modalContent, webLayout.picker]}>
             <Text style={styles.modalTitle}>Selecionar Horário de Início</Text>
             <View style={{ flexDirection: 'row', justifyContent: 'center', alignItems: 'center', marginVertical: 20 }}>
               <TextInput 

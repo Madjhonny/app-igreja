@@ -1,3 +1,4 @@
+import { webLayout } from '@/constants/web-layout';
 import { useAppDialog } from '@/components/app-dialog';
 import { authenticatedFetch, getStoredUser, storeSessionUser } from '@/services/session';
 import React, { useCallback, useState, useEffect } from 'react';
@@ -109,7 +110,7 @@ export default function TelaEditarPerfil() {
     <ScrollView style={styles.container}>
       <Stack.Screen options={{ headerShown: false }} />
 
-      <View style={styles.header}>
+      <View style={[styles.header, webLayout.header]}>
         <TouchableOpacity onPress={() => router.back()} style={styles.backButton} accessibilityRole="button" accessibilityLabel="Voltar">
           <Ionicons name="arrow-back" size={24} color="#F7F5EC" />
         </TouchableOpacity>
@@ -117,7 +118,7 @@ export default function TelaEditarPerfil() {
         <View style={{ width: 24 }} />
       </View>
 
-      <View style={styles.formContainer}>
+      <View style={[styles.formContainer, webLayout.profile]}>
         
         <View style={styles.avatarSection}>
           <TouchableOpacity onPress={escolherFoto} accessibilityRole="button" accessibilityLabel="Escolher foto do perfil">

@@ -386,6 +386,13 @@ export default function TelaRegistro() {
             {erroEmail ? <Text style={styles.errorText}>{erroEmail}</Text> : null}
 
             <Text style={styles.label}>Senha</Text>
+            <Text style={styles.requisitosSenha}>
+              Mínimo de 10 caracteres{'\n'}
+              Pelo menos uma letra maiúscula.{'\n'}
+              Pelo menos uma letra minúscula.{'\n'}
+              Pelo menos um número.{'\n'}
+              Caracteres especiais, como @, #, ! e $, são permitidos, mas não obrigatórios.
+            </Text>
             {/* Mantém a hierarquia nativa estável quando o foco adiciona sombra no Fabric/Android. */}
             <View collapsable={false} style={[styles.passwordContainer, ...estadosVisuais('senha', senha, erroSenha)]}>
               <TextInput 
@@ -532,6 +539,7 @@ const styles = StyleSheet.create({
   imagemPerfil: { width: '100%', height: '100%' },
 
   label: { fontSize: 13, fontWeight: '600', color: cores.verde, marginBottom: 8, marginTop: 18, marginLeft: 2 },
+  requisitosSenha: { fontSize: 13, lineHeight: 19, color: cores.verdeTexto, marginLeft: 2, marginBottom: 10 },
   input: {
     height: 54,
     backgroundColor: cores.branco,

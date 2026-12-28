@@ -1,3 +1,4 @@
+import { webLayout } from '@/constants/web-layout';
 import { useAppDialog } from '@/components/app-dialog';
 import { authenticatedFetch } from '@/services/session';
 import React, { useState, useRef } from 'react';
@@ -183,7 +184,7 @@ export default function TelaCriarPost() {
     <View style={styles.container}>
       <Stack.Screen options={{ headerShown: false }} />
 
-      <View style={styles.header}>
+      <View style={[styles.header, webLayout.header]}>
         <TouchableOpacity onPress={() => router.back()} style={styles.backButton}>
           <Ionicons name="arrow-back" size={24} color="#F7F5EC" />
         </TouchableOpacity>
@@ -192,7 +193,7 @@ export default function TelaCriarPost() {
       </View>
 
       <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-        <ScrollView style={styles.formContainer} contentContainerStyle={{ paddingBottom: 60 }}>
+        <ScrollView style={styles.formContainer} contentContainerStyle={[webLayout.form, { paddingBottom: 60 }]}>
           
           <TouchableOpacity style={styles.uploadArea} onPress={escolherMidia} disabled={preparando || carregando}>
             {preparando ? (
@@ -239,7 +240,7 @@ export default function TelaCriarPost() {
 
       <Modal visible={modalCalendarioVisivel} animationType="slide" transparent={true}>
         <View style={styles.modalOverlay}>
-          <View style={styles.calendarContainer}>
+          <View style={[styles.calendarContainer, webLayout.calendar]}>
             <View style={styles.calendarHeader}>
               <TouchableOpacity onPress={() => mudarMes(-1)}>
                 <Ionicons name="chevron-back" size={24} color="#2A4B4C" />
