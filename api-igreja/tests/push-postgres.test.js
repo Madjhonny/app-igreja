@@ -408,17 +408,31 @@ test('HTTP + PostgreSQL real: login, escopo, concorrência e revogação de sess
         const result = await request('/mural', { token });
         assert.equal(result.status, 200);
         const post = result.data.find(row => row.id === id);
+        assert.equal(post.autor, 'Secretaria HTTP A');
+        assert.equal(post.usuario_id, null);
+        assert.equal(post.autor_foto, null);
+        assert.equal(post.congregacao_id, a);
         assert.equal(post.totalCurtidas, 2);
         assert.equal(post.curtiuPorMim, liked);
       }
       const publicResult = await request('/publico/mural');
       assert.equal(publicResult.status, 200);
       const publicPost = publicResult.data.find(row => row.id === id);
-      assert.equal(publicPost.autor, 'Equipe Agenda ADP');
+      assert.equal(publicPost.autor, 'Secretaria HTTP A');
       assert.equal(publicPost.totalCurtidas, 2);
       assert.equal(publicPost.curtiuPorMim, false);
       assert.deepEqual(publicPost.comentarios, []);
       for (const key of ['usuario_id', 'congregacao_id', 'autor_foto', 'email', 'cpf', 'senha_hash']) assert.equal(Object.hasOwn(publicPost, key), false);
+      assert.equal((await pool.query('SELECT usuario_id FROM mural_eventos WHERE id=$1', [id])).rows[0].usuario_id, admin);
+      const geral = await createPost(master);
+      assert.equal(geral.status, 201);
+      const geralId = geral.data.post.id;
+      for (const [rota, token] of [['/publico/mural', undefined], ['/mural?midia=link', member]]) {
+        const item = (await request(rota, { token })).data.find(row => row.id === geralId);
+        assert.equal(item.autor, 'Secretaria Geral');
+        assert.ok(item.usuario_id == null && item.autor_foto == null);
+      }
+      assert.equal((await request(`/mural/${geralId}`, { method: 'DELETE', token: master })).status, 200);
       assert.equal((await request(`/mural/${id}`, { method: 'DELETE', token: member })).status, 403);
       assert.equal((await request(`/mural/${id}`, { method: 'DELETE', token: master })).status, 200);
       assert.equal((await pool.query('SELECT * FROM mural_curtidas WHERE post_id=$1', [id])).rowCount, 0);

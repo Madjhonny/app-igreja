@@ -1457,6 +1457,19 @@ app.post('/mural', verificarToken, somenteGestores, async (req, res) => {
   }
 });
 
+// A congregação pertence à publicação, mesmo se o autor trocar de congregação.
+// A identidade pessoal fica no banco para a gestão do mural.
+const vinculosSecretaria = `
+  LEFT JOIN usuarios u ON u.id = m.usuario_id
+  LEFT JOIN congregacoes c ON c.id = m.congregacao_id`;
+const camposSecretaria = `u.nivel_acesso = 'MASTER' AS secretaria_geral,
+  c.nome AS nome_congregacao`;
+function assinaturaMural(post) {
+  if (post.secretaria_geral) return 'Secretaria Geral';
+  const nome = post.nome_congregacao?.trim();
+  return nome ? `Secretaria ${nome}` : 'Equipe Agenda ADP';
+}
+
 app.get('/publico/mural', async (req, res) => {
   try {
     const query = `
@@ -1466,6 +1479,7 @@ app.get('/publico/mural', async (req, res) => {
         m.descricao,
         m.local,
         m.tipo_midia,
+        ${camposSecretaria},
         m.data_inicio,
         m.data_fim,
         CASE
@@ -1480,6 +1494,7 @@ app.get('/publico/mural', async (req, res) => {
           WHERE mc.post_id = m.id
         ) AS total_curtidas
       FROM mural_eventos m
+      ${vinculosSecretaria}
       WHERE m.data_fim >= CURRENT_DATE
       ORDER BY
         m.data_inicio ASC,
@@ -1491,7 +1506,7 @@ app.get('/publico/mural', async (req, res) => {
 
     const posts = resultado.rows.map(post => ({
       id: post.id,
-      autor: 'Equipe Agenda ADP',
+      autor: assinaturaMural(post),
       titulo: post.titulo,
       descricao: post.descricao,
       local: post.local,
@@ -1531,13 +1546,13 @@ app.get('/mural', verificarToken, async (req, res) => {
       : 'm.midia';
 
     const query = `
-      SELECT m.id, m.usuario_id, m.congregacao_id, m.titulo, m.descricao,
+      SELECT m.id, m.congregacao_id, m.titulo, m.descricao,
         m.local, m.tipo_midia, m.data_inicio, m.data_fim, ${campoMidia},
-        COALESCE(u.nome_exibicao, u.nome_completo, 'Equipe Agenda ADP') as autor, u.foto_perfil as autor_foto,
+        ${camposSecretaria},
         (SELECT COUNT(*) FROM mural_curtidas mc WHERE mc.post_id = m.id) as total_curtidas,
         EXISTS (SELECT 1 FROM mural_curtidas mc WHERE mc.post_id = m.id AND mc.usuario_id = $1) as curtiu_por_mim
       FROM mural_eventos m
-      LEFT JOIN usuarios u ON m.usuario_id = u.id
+      ${vinculosSecretaria}
       WHERE m.data_fim >= CURRENT_DATE
       ORDER BY m.data_inicio ASC, m.criado_em DESC, m.id DESC;
     `;
@@ -1545,10 +1560,10 @@ app.get('/mural', verificarToken, async (req, res) => {
 
     const posts = resultado.rows.map(post => ({
       id: post.id,
-      usuario_id: post.usuario_id,
+      usuario_id: null,
       congregacao_id: post.congregacao_id,
-      autor: post.autor,
-      autor_foto: fotoParaCliente(post.autor_foto, post.usuario_id, req.usuario),
+      autor: assinaturaMural(post),
+      autor_foto: null,
       titulo: post.titulo,
       descricao: post.descricao,
       local: post.local,
