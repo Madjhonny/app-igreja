@@ -277,8 +277,6 @@ test('Mural público não consulta dados pessoais dos autores', async () => {
     /COALESCE\s*\(\s*u\.nome_exibicao/i
   );
 
-  assert.doesNotMatch(
-    consulta.sql,
-    /m\.usuario_id/i
-  );
+  // A chave do autor serve somente para consultar o nível de acesso no JOIN.
+  assert.doesNotMatch(consulta.sql.split(/FROM mural_eventos m/i)[0], /m\.usuario_id|u\.(id|nome_completo|nome_exibicao|email)/i);
 });
